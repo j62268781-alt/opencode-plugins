@@ -94,7 +94,7 @@ in the global plugin options:
 Child sessions inherit the parent's mode instead of falling back to the default, and a session the
 running server never initialised is adopted on first open, so the selector always matches its rules.
 
-In the CLI TUI, run `/permission-mode` or choose **Permissions → 切换权限模式** from the command palette. Enabling `full` still requires confirmation.
+In the CLI TUI, run `/permission-mode` or choose **权限 → 切换权限模式** from the command palette. Enabling `full` still requires confirmation.
 
 These are rule-level presets, not an OS sandbox. Shell commands run with the host user's authority, so a command can bypass the `webfetch` / `external_directory` rules. True process confinement needs a separate sandbox backend.
 
