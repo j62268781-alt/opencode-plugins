@@ -6,48 +6,57 @@ Session-scoped permission presets with a Desktop session-header selector and a C
 
 | Mode | Behaviour |
 |---|---|
-| `auto` (自动审批, default) | A deterministic policy: everything is allowed except three cases. A destructive shell command asks (or is denied when it can never be legitimate); a shell command that runs a script whose effect static checks cannot see goes to the reviewer; a write outside the workspace asks. Reads, in-workspace edits, credentials, `.env`, web, subagents, MCP and code mode are allowed without a model. |
+| `auto` (自动审批, default) | Deterministic layers plus a two-stage reviewer. Concrete allow rules bypass the reviewer; protected writes, opaque scripts and shell under `classifyAllShell` go through it; destructive shell asks or is denied; an outside write asks. Reads, in-workspace edits, `question`, web, subagents, MCP and code mode are allowed without a model. |
 | `full` (完全访问, yolo equivalent) | No rule-level restrictions; still subject to `policies`. Requires confirmation. |
 
 ### Hard rules still win
 
 The agent's own `deny` and `ask` rules stay in force in `auto`: the session rules allow everything
 and then append them again, so the last match keeps them. They are re-read when the agent changes
-or its config reloads. The built-in ask for `.env` reads is the one exception, see below.
+or its config reloads. A concrete `allow` rule from the agent config can bypass the reviewer, but a
+broad rule cannot; see below.
 
 ### What `auto` allows without a model
 
-- Every action other than `shell`: `read`, `glob`, `grep`, `edit` inside the workspace,
-  `external_directory`, `skill`, `webfetch`, `websearch`, `subagent`, every MCP tool, `execute`,
-  and new or unknown actions.
-- Sensitive paths: credentials (`~/.ssh/id_rsa`, `*.pem`, …), `.env` files, and protected paths
-  such as `.git/`, `package.json`, `.opencode/` and the global config directory. This mode no
-  longer special-cases them.
-- A shell command that is read-only, or is not a script: `git push`, `git commit`, `rm -rf ./tmp`,
-  `sort -o file`, a redirect into the workspace, and so on.
-- `question` still asks, because the question tool is the user being asked.
+- `question`: the question tool asks the user itself.
+- Every non-shell action except a protected write: `read`, `glob`, `grep`, `edit` inside the
+  workspace, `external_directory`, `skill`, `webfetch`, `websearch`, `subagent`, every MCP tool,
+  `execute`, and new or unknown actions.
+- Sensitive reads: credentials (`~/.ssh/id_rsa`, `*.pem`, …) and `.env` files.
+- A shell command that is read-only, or is not a destructive action or an opaque script:
+  `git push`, `git commit`, `rm -rf ./tmp`, `sort -o file`, a redirect into the workspace, etc.
+- A **concrete** `allow` rule from the agent config, even for a shell script. It does not bypass
+  a protected write, `git commit --amend`, or `classifyAllShell`. Broad rules never bypass:
+  - any `Agent` or `Skill` allow;
+  - tool-level `Bash` / `Bash(*)` / `Bash()` or `Monitor`;
+  - an interpreter with a wildcard: `python`, `python:*`, `python *`, `node -e *`, `npm run *`,
+    `/usr/bin/python3 *`, and the rest of Qwen's interpreter list.
 
 ### What `auto` gates
-
-Only three things, each before or instead of a model:
 
 1. **A destructive shell command.** Recoverable destruction asks: `rm -rf *`, `git branch -D`,
    `chown -R`, `find -delete`, `git commit --amend`, `gh repo create`. Catastrophic actions are
    denied: `rm -rf /`, `~`, `.git`, `$VAR/*`; `git push --force`, `reset --hard`, `stash drop`;
    a supervision-bypass flag; `curl … | bash`; `sudo`; `mkfs`; `chmod 777`; `gh repo delete`.
    A few are authorized by the latest request (force push, discarding work, a named IaC stack).
-2. **A shell command that runs an opaque script.** An interpreter (`node`, `python`, `bash -c`,
-   `pwsh -File`, …), a package/build/task manager (`npm test`, `npm run …`, `cargo build`,
-   `pytest`, `make`, …), a local executable (`./deploy.sh`), or a search that shells out
-   (`rg --pre`, `find -exec`). This is the **only** reviewer call. A deny is final; the third
-   block in a row, two unavailable answers in a row, or twenty blocks in a session hand the call
-   to you.
-3. **A write outside the workspace.** An `edit` whose target (or symlink target) leaves the
+2. **A protected write.** An `edit`/`write`/`patch` to a self-modification or persistence surface
+   inside the workspace, and a shell command that writes one. Protected: `.git/`, `.husky/`,
+   `package.json`, `.npmrc`, `Makefile`, `justfile`, `taskfile`, `.github/workflows/`,
+   `opencode.json(c)`, `AGENTS.md` / `CLAUDE.md`, `.opencode/{rules,commands,agents,skills,hooks,plugins}/`,
+   `.mcp.json`, the global config directory, and home startup files (`~/.bashrc`, `~/.zshrc`,
+   `~/.gitconfig`, …). Symlinks are resolved. These go to the reviewer even with a concrete allow.
+3. **An opaque script.** An interpreter (`node`, `python`, `bash -c`, `pwsh -File`, …), a
+   package/build/task manager (`npm test`, `npm run …`, `cargo build`, `pytest`, `make`, …), a
+   local executable (`./deploy.sh`), or a search that shells out (`rg --pre`, `find -exec`).
+   With `classifyAllShell: true`, every shell command (including read-only ones) takes this path.
+4. **A write outside the workspace.** An `edit` whose target (or symlink target) leaves the
    workspace asks, and so does a shell command that writes outside it (`cp a ../b`,
-   `> D:/outside/x`, `curl -o ../x`, `git config --global`, `npm config set`). Reads may leave
-   the workspace.
+   `> D:/outside/x`, `curl -o ../x`). Reads may leave the workspace.
 
-Approving a handed-over call lets the reviewer run again. Rejecting leaves the counters as they are.
+Tool calls that reach the reviewer use two stages: a fast binary pass, then a reasoning review of a
+block. A deny is final; the third block in a row, two unavailable answers in a row, or twenty blocks
+in a session hand the call to you. Approving a handed-over call lets the reviewer run again;
+rejecting leaves the counters as they are.
 
 ### Known gaps against Qwen
 
@@ -60,79 +69,74 @@ Approving a handed-over call lets the reviewer run again. Rejecting leaves the c
   not a safe drop-in parser for the current mixed-shell environment. `sh-syntax` wraps mvdan/sh and
   covers more shell dialects, but adds a WASM runtime and initialization cost.
 - OpenCode V2 has no `lsp` / `todo` permission action.
-- Qwen's temporary stripping of over-broad allow rules is not reproduced.
+- Over-broad allow rules are not honored as bypasses: tool-level or interpreter-wildcard
+  Bash/Monitor, any Agent, and any Skill allow are treated as broad. Concrete rules do bypass.
 
 ### Reviewer settings
 
-The reviewer is consulted only for the opaque-script case under `auto`; nothing else makes a model
-call. Decision reviews receive up to five recent **user** turns by default; the compact chat prompt keeps the
-latest instruction and the two previous turns. The latest turn is the authorization source, while
-earlier turns are context only. Assistant and tool messages are excluded. Tool arguments are
-projected by action, bounded, and common credential fields and token strings are redacted.
+Only protected writes, opaque scripts and `classifyAllShell` shell commands reach the reviewer.
+Reviews are two-stage, as in Qwen:
 
-By default one review makes one call: the session model through the plain-text generation API, a
-bounded prompt, and an answer that must be exactly `ALLOW` or `DENY`. This works with any chat model
-already configured in OpenCode and needs no decision model. A malformed or ambiguous answer hands the
-call to you; it is not guessed. A deny is final, so a normal prompt costs one call and a block costs
-one call, never two.
+- **Stage 1 (fast)** is a binary pass on the cheapest model: `reviewer.decision` (Jev) when set,
+  then `reviewer.chat`, then the session model. It uses the cheapest catalog variant and
+  `autoMode.classifier.timeouts.stage1Ms` (10 s).
+- **Stage 2 (thinking)** runs only when stage 1 blocks: `reviewer.chat` when set, then the session
+  model, then `reviewer.decision`. A chat model answers JSON with a short reason; a decision model
+  answers allow/deny. It uses `reviewer.reasoningEffort` and
+  `autoMode.classifier.timeouts.stage2Ms` (30 s), and can downgrade the block.
+- If stage 1 times out, the session model gets one independent review when it differs from the
+  stage-1 model; any other failure falls back to manual approval.
+- A classifier denial is `Blocked by auto mode policy: <reason>` followed by the guidance. Fallbacks
+  use Qwen's wording ("consecutive denial limit", "session denial limit", …).
 
-Configure reviewers in one `reviewer` block:
+Decision reviews receive up to five recent **user** turns by default; the compact chat prompt keeps
+the latest instruction and the two previous turns. Assistant and tool messages are excluded. Tool
+arguments are projected by action, bounded, and common credential fields and token strings are
+redacted.
 
-- `reviewer.decision` is used when configured. If the server's catalog lists it as a decision model,
-  or it is a known System One model (`opencode/jev-*`, `typesafe-ai/jev-*`, `liquid-ai/d1`,
-  `baseten/decision-models/baseten-*-latest`), the review uses `generate.decisions`.
-- `reviewer.chat` is the fallback when no decision model is configured.
-- With neither, the session model reviews through the plain-text path.
+Configure the classifier in an `autoMode` block and the models in `reviewer`:
 
-The catalog is authoritative for `type: "decision"`; the name list is only a cold-cache fallback.
-`reviewer.chat` can also point at a decision model — the catalog still decides which API is used.
-
-Chat reviews are kept deliberately small: the long policy is replaced by a compact one, only the two
-most recent earlier user turns are kept (clipped to 600 characters), the latest turn is clipped to
-900 characters, and the action evidence to 8000 characters. The output is a single word. When
-`reviewer.reasoningEffort` is set (`none`, `minimal`, `low`, `medium`, `high`, `max`), it selects the
-matching catalog variant. Without it, the reviewer picks the cheapest variant available (`none`,
-`minimal`, then `low`); an explicit model `variant` is never replaced. This only affects chat models —
-System One decisions are already one forward pass with no reasoning tokens.
-
-`reviewer.timeoutMs` is **30000** by default and has **no upper limit**; the user may set any value
-of at least 100 ms. Numbers are milliseconds, and strings such as `"30s"` or `"45000ms"` are also
-accepted. `reviewer.contextTurns` is clamped to 1–8, and `reviewer.hints` to 2000 characters. Hints
-can refine preferences but cannot override the policy or authorize an action.
-
-`reviewer.guardian` is the user-owned trusted-infrastructure block. Each list accepts free-form
-entries (up to 100 entries per list, 1000 characters each, 12000 characters total):
+- `autoMode.hints.{allow,softDeny,hardDeny}` and `autoMode.environment` are Qwen's natural-language
+  lists. `deny` is accepted as an alias for `softDeny`. Each entry is capped at 200 characters,
+  each list at 50 entries, and `environment` at 20 entries.
+- `autoMode.classifyAllShell` routes every shell command through the reviewer.
+- `autoMode.classifier.timeouts.{stage1Ms,stage2Ms}` set the two deadlines (10 s / 30 s). A
+  `reviewer.timeoutMs` still works as the stage-2 fallback.
+- `reviewer.guardian` is the deprecated alias for `autoMode` when the new block is absent.
 
 ```jsonc
-"reviewer": {
-  "chat": { "provider": "<provider-id>", "id": "<chat-model-id>" },
-  "decision": { "provider": "opencode", "id": "jev-1.13" },
-  "timeoutMs": 30000,
-  "contextTurns": 5,
-  "reasoningEffort": "low",
-  "hints": "Prefer explicit staging-only operations.",
-  "guardian": {
-    "environment": ["registry.npmjs.org", "github.com/acme/*"],
+"autoMode": {
+  "hints": {
     "allow": ["push to origin feature branches"],
     "softDeny": ["force push"],
     "hardDeny": ["disable git hooks"]
-  }
+  },
+  "environment": ["registry.npmjs.org", "github.com/acme/*"],
+  "classifyAllShell": false,
+  "classifier": { "timeouts": { "stage1Ms": 10000, "stage2Ms": 30000 } }
+},
+"reviewer": {
+  "decision": { "provider": "opencode", "id": "jev-1.13" },
+  "chat": { "provider": "<provider-id>", "id": "<chat-model-id>" },
+  "contextTurns": 5,
+  "reasoningEffort": "low",
+  "hints": "Prefer explicit staging-only operations."
 }
 ```
 
-The reviewer is told to apply `hardDeny > softDeny / exact latest-user authorization > allow >
-environment`. `environment` defines what counts as internal, `allow` is an exception to `softDeny`
-and to the trust boundary but never authorizes destructive or credential operations, and every
-destination outside `environment` is a potential exfiltration target. Guardian lists are
-configuration, not action data, and belong only in the global config.
+The reviewer applies `hardDeny > softDeny / exact latest-user authorization > allow > environment`.
+`environment` defines what counts as internal, `allow` is an exception to `softDeny` and to the trust
+boundary but never authorizes destructive or credential operations, and every destination outside
+`environment` is a potential exfiltration target. These lists are configuration, not action data, and
+belong only in the global config.
 
 The old top-level keys (`reviewModel`, `fastModel`, `reviewTimeoutMs`, `reviewContextTurns`,
-`reviewerHints`) are ignored; use the `reviewer` block. Run
+`reviewerHints`) are ignored. Run
 `opencode api get '/api/model?types=decision'` to list the System One models available on the server.
 
 ### Compared with pi-auto-permissions
 
-Adopted from `pi-auto-permissions`: the trusted-infrastructure/guardian configuration with the four
+Adopted from `pi-auto-permissions`: the trusted-infrastructure/`autoMode` (formerly guardian) configuration with the four
 prose lists and explicit precedence. The classifier policy already covers the same high-level deny
 categories (destructive git/IaC, credential access, exfiltration, persistence, unauthorized
 publish/deploy).
@@ -148,7 +152,7 @@ Not adopted:
   output excerpts. Here only user turns authorize anything; assistant and tool text are untrusted
   and would add tokens and injection surface.
 - **Three-way `approve`/`revise`/`ask_user` verdict and Pi's regex gates.** Our pipeline is
-  allow/deny/ask with one review only for an opaque script; Pi's raw regex rules are Bash-only, and
+  allow/deny/ask with a two-stage review only for a protected write or an opaque script; Pi's raw regex rules are Bash-only, and
   this plugin also handles PowerShell.
 
 Child sessions inherit the parent's mode instead of falling back to the default, and a session the
@@ -164,11 +168,12 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 - `src/presets.ts` — rule sets
 - `src/index.ts` — server part: RPC, default mode, new-session initialization, the `auto` policy hook
 - `src/paths.ts` — workspace and symlink checks, env and credential path helpers
-- `src/shell.ts` — read-only detection, script detection and outside-workspace write detection
+- `src/shell.ts` — read-only, script, protected-write and outside-workspace detection
 - `src/destructive.ts` — deterministic block/ask for destructive commands
+- `src/allow.ts` — concrete allow-rule matching and broad-rule rejection
 - `src/tracking.ts` — denial counters and the reasons a call is handed to the user
-- `src/classifier.ts` — reviewer policy text
-- `src/reviewer.ts` — bounded context, action projection, redaction, chat prompt/verdict, System One detection, settings and timeout
+- `src/classifier.ts` — reviewer policy text and the stage suffixes
+- `src/reviewer.ts` — bounded context, action projection, redaction, two-stage settings, stage-2 reason parsing, System One detection
 - `src/gui.tsx` — Desktop session-header selector
 - `src/tui.ts` — CLI TUI slash command and command-palette selector
 
@@ -181,29 +186,32 @@ Add to global `~/.config/opencode/opencode.json`:
   {
     "package": "D:/项目/opencode-plugins/opencode-permission-mode",
     "options": {
-      "blockLimit": 3,
-      "reviewer": {
-        "chat": { "provider": "<provider-id>", "id": "<chat-model-id>" },
-        "decision": { "provider": "opencode", "id": "jev-1.13" },
-        "timeoutMs": 30000,
-        "contextTurns": 5,
-        "reasoningEffort": "low",
-        "guardian": {
-          "environment": ["registry.npmjs.org"],
+      "autoMode": {
+        "hints": {
           "allow": ["push to origin feature branches"],
           "softDeny": ["force push"],
           "hardDeny": ["disable git hooks"]
-        }
+        },
+        "environment": ["registry.npmjs.org"],
+        "classifyAllShell": false,
+        "classifier": { "timeouts": { "stage1Ms": 10000, "stage2Ms": 30000 } }
+      },
+      "reviewer": {
+        "chat": { "provider": "<provider-id>", "id": "<chat-model-id>" },
+        "decision": { "provider": "opencode", "id": "jev-1.13" },
+        "contextTurns": 5,
+        "reasoningEffort": "low"
       }
     }
   }
 ]
 ```
 
-`blockLimit` is how many blocks in a row lead to asking you instead (default 3). MCP tools
-(`magpie_*`, `mcp_*`, `<server>__<tool>`) and `execute` are always allowed and have no option, as is
-every other non-shell action. Omitting an option falls back to the built-in defaults. The earlier
-`safeTools` and `safeShell` options are no longer read. Put these options only in the global
+The limits are fixed, as in Qwen: 3 consecutive blocks, 2 consecutive unavailable answers, and 20
+denials per session. There is no `blockLimit` option. MCP tools (`magpie_*`, `mcp_*`,
+`<server>__<tool>`) and `execute` are always allowed, as is every other non-shell action except a
+protected write. Omitting an option falls back to the built-in defaults. The earlier `safeTools`,
+`safeShell` and `blockLimit` options are no longer read. Put these options only in the global
 config — a repository must not be able to widen them.
 
 The TUI entry is loaded automatically when the plugin is enabled by the connected server, including a remote server. In the remote CLI, run `/permission-mode` to change the active session's mode. Build the Desktop GUI bundle before loading: `npm run build`. Run `npm test` for the simulated-context permission-hook tests.

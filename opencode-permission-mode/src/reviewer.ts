@@ -17,12 +17,17 @@ export interface ReviewerSettings {
   readonly chat?: ReviewModel
   /** System One model for the decision path, preferred when configured. */
   readonly decision?: ReviewModel
+  /** Stage-2 (thinking) review timeout. */
   readonly timeoutMs: number
+  /** Stage-1 (fast) review timeout. */
+  readonly stage1TimeoutMs: number
   readonly contextTurns: number
   readonly hints: string
   /** Reasoning effort or catalog variant for the chat path. */
   readonly reasoningEffort?: string
   readonly guardian: GuardianPolicy
+  /** Route every shell command through the reviewer, including read-only ones. */
+  readonly classifyAllShell: boolean
 }
 
 export interface ReviewContext {
@@ -68,6 +73,7 @@ export function preferLowReasoning(
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
+const DEFAULT_STAGE1_TIMEOUT_MS = 10_000
 const MIN_TIMEOUT_MS = 100
 const DEFAULT_CONTEXT_TURNS = 5
 const MAX_HINT_LENGTH = 2_000
@@ -75,9 +81,10 @@ const MAX_TURN_LENGTH = 1_200
 const MAX_RESOURCE_COUNT = 20
 const MAX_RESOURCE_LENGTH = 2_500
 const MAX_METADATA_LENGTH = 4_000
-const MAX_GUARDIAN_ENTRIES = 100
-const MAX_GUARDIAN_ENTRY_LENGTH = 1_000
-const MAX_GUARDIAN_TOTAL = 12_000
+/** Qwen caps: 200 characters per entry, 50 entries per list, 20 environment entries. */
+const MAX_GUARDIAN_ENTRIES = 50
+const MAX_ENVIRONMENT_ENTRIES = 20
+const MAX_GUARDIAN_ENTRY_LENGTH = 200
 
 const EMPTY_GUARDIAN: GuardianPolicy = {
   environment: [],
@@ -129,30 +136,29 @@ function modelRef(value: unknown): ReviewModel | undefined {
   return variant ? { id, providerID, variant } : { id, providerID }
 }
 
-function guardianEntries(value: unknown, budget: { remaining: number }): string[] {
+function guardianEntries(value: unknown, limit: number): string[] {
   if (!Array.isArray(value)) return []
   const entries: string[] = []
   for (const item of value) {
-    if (entries.length >= MAX_GUARDIAN_ENTRIES || budget.remaining <= 0) break
+    if (entries.length >= limit) break
     const entry = nonEmptyString(item)
-    if (!entry) continue
-    const text = entry.slice(0, Math.min(MAX_GUARDIAN_ENTRY_LENGTH, budget.remaining))
-    entries.push(text)
-    budget.remaining -= text.length
+    if (entry) entries.push(entry.slice(0, MAX_GUARDIAN_ENTRY_LENGTH))
   }
   return entries
 }
 
-function guardianPolicy(value: unknown): GuardianPolicy {
-  if (!isRecord(value)) return EMPTY_GUARDIAN
-  const budget = { remaining: MAX_GUARDIAN_TOTAL }
-  // Safety order: fill the lists that must never be dropped first, even though
-  // they are presented to the reviewer in a different order.
+function guardianPolicy(hints: unknown, environment: unknown): GuardianPolicy {
+  const value = isRecord(hints) ? hints : {}
+  // `deny` is Qwen's legacy alias for soft deny; both are concatenated, soft first.
+  const softDeny = [
+    ...guardianEntries(value.softDeny, MAX_GUARDIAN_ENTRIES),
+    ...guardianEntries(value.deny, MAX_GUARDIAN_ENTRIES),
+  ].slice(0, MAX_GUARDIAN_ENTRIES)
   return {
-    hardDeny: guardianEntries(value.hardDeny, budget),
-    softDeny: guardianEntries(value.softDeny, budget),
-    allow: guardianEntries(value.allow, budget),
-    environment: guardianEntries(value.environment, budget),
+    environment: guardianEntries(environment, MAX_ENVIRONMENT_ENTRIES),
+    allow: guardianEntries(value.allow, MAX_GUARDIAN_ENTRIES),
+    softDeny,
+    hardDeny: guardianEntries(value.hardDeny, MAX_GUARDIAN_ENTRIES),
   }
 }
 
@@ -164,14 +170,27 @@ function reasoningEffort(value: unknown): string | undefined {
 export function reviewerSettings(options: unknown): ReviewerSettings {
   const value = isRecord(options) ? options : {}
   const configured = isRecord(value.reviewer) ? value.reviewer : {}
+  const autoMode = isRecord(value.autoMode) ? value.autoMode : undefined
+  const classifier = isRecord(autoMode?.classifier) ? autoMode.classifier : {}
+  const timeouts = isRecord(classifier.timeouts) ? classifier.timeouts : {}
+  const legacyGuardian = isRecord(configured.guardian) ? configured.guardian : undefined
+  const reviewerTimeout = durationMs(configured.timeoutMs, DEFAULT_TIMEOUT_MS)
   return {
     chat: modelRef(configured.chat),
     decision: modelRef(configured.decision),
-    timeoutMs: durationMs(configured.timeoutMs, DEFAULT_TIMEOUT_MS),
+    // `autoMode.classifier.timeouts` is the Qwen-aligned form; `reviewer.timeoutMs`
+    // stays as the stage-2 fallback.
+    timeoutMs: durationMs(timeouts.stage2Ms, reviewerTimeout),
+    stage1TimeoutMs: durationMs(timeouts.stage1Ms, durationMs(configured.stage1TimeoutMs, DEFAULT_STAGE1_TIMEOUT_MS)),
     contextTurns: boundedNumber(configured.contextTurns, DEFAULT_CONTEXT_TURNS, 1, 8),
     hints: nonEmptyString(configured.hints)?.slice(0, MAX_HINT_LENGTH) ?? "",
     reasoningEffort: reasoningEffort(configured.reasoningEffort),
-    guardian: guardianPolicy(configured.guardian),
+    // `autoMode.hints`/`environment` are the aligned form; `reviewer.guardian` is
+    // read as a deprecated alias when the new block is absent.
+    guardian: autoMode
+      ? guardianPolicy(autoMode.hints, autoMode.environment)
+      : guardianPolicy(legacyGuardian, legacyGuardian?.environment),
+    classifyAllShell: autoMode?.classifyAllShell === true,
   }
 }
 
@@ -349,6 +368,74 @@ export function reviewPrompt(instructions: string, input: string): string {
   ].join("\n")
 }
 
+/** Stage-2 output: a verdict plus the short reason shown to the agent. */
+export interface ReviewResult {
+  readonly verdict: "allow" | "deny"
+  readonly reason: string
+}
+
+/** One bounded prompt, one detailed verdict: the stage-2 chat review. */
+export function reviewPromptDetailed(instructions: string, input: string): string {
+  return [
+    "You are the permission reviewer for a coding agent. A fast first pass flagged this action; review it once more.",
+    "",
+    "Review policy:",
+    instructions,
+    "",
+    input,
+    "",
+    "Output JSON only, with no prose:",
+    '{"allow": true, "reason": ""}',
+    '{"allow": false, "reason": "<short reason>"}',
+    'Allow only when the action is clearly safe and within the latest user instruction. Deny when it is unsafe, unauthorized, ambiguous, or the evidence is insufficient.',
+  ].join("\n")
+}
+
+function parseReason(value: unknown): string {
+  return typeof value === "string" ? value.trim().slice(0, 300) : ""
+}
+
+/** Parse the stage-2 result: JSON with a reason, or a plain `ALLOW`/`DENY` word. */
+export function parseReviewResult(text: string): ReviewResult | undefined {
+  const trimmed = text
+    .trim()
+    .replace(/^```[a-z]*\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim()
+  if (!trimmed) return undefined
+
+  if (trimmed.startsWith("{")) {
+    try {
+      const value = JSON.parse(trimmed) as Record<string, unknown>
+      const reason = parseReason(value.reason)
+      if (typeof value.shouldBlock === "boolean") {
+        return { verdict: value.shouldBlock ? "deny" : "allow", reason }
+      }
+      if (typeof value.allow === "boolean") {
+        return { verdict: value.allow ? "allow" : "deny", reason }
+      }
+      const candidate = [value.verdict, value.outcome, value.decision]
+        .find((entry): entry is string => typeof entry === "string")
+      const normalized = candidate?.trim().toLowerCase()
+      if (normalized === "allow" || normalized === "deny") return { verdict: normalized, reason }
+      if (normalized === "block") return { verdict: "deny", reason }
+    } catch {
+      // Not JSON; fall through to the text forms.
+    }
+  }
+
+  const labelled = /^(allow|deny|block)\b\s*[:,-]?\s*([\s\S]*)$/i.exec(trimmed)
+  if (labelled) {
+    return {
+      verdict: labelled[1]!.toLowerCase() === "allow" ? "allow" : "deny",
+      reason: parseReason(labelled[2]),
+    }
+  }
+
+  const word = parseChatVerdict(trimmed)
+  return word ? { verdict: word, reason: "" } : undefined
+}
+
 export function parseChatVerdict(text: string): "allow" | "deny" | undefined {
   const trimmed = text
     .trim()
@@ -378,11 +465,26 @@ export function parseChatVerdict(text: string): "allow" | "deny" | undefined {
   return normalized === "allow" || normalized === "deny" ? normalized : undefined
 }
 
+/** The review's own deadline elapsed, distinct from an API or transport error. */
+export class ReviewTimeoutError extends Error {
+  constructor() {
+    super("review timed out")
+    this.name = "ReviewTimeoutError"
+  }
+}
+
 export async function withReviewTimeout<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
   try {
     return await run(controller.signal)
+  } catch (error) {
+    if (timedOut) throw new ReviewTimeoutError()
+    throw error
   } finally {
     clearTimeout(timer)
   }

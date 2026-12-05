@@ -1,10 +1,11 @@
 import { Plugin } from "@opencode/plugin"
 import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js"
 import { rulesFor } from "./presets.js"
-import { CHAT_REVIEW_POLICY, REVIEW_POLICY } from "./classifier.js"
+import { CHAT_REVIEW_POLICY, REVIEW_POLICY, STAGE1_SUFFIX, STAGE2_SUFFIX } from "./classifier.js"
+import { hasSpecificAllow } from "./allow.js"
 import { destructiveGuard } from "./destructive.js"
-import { insideWorkspace, resolve } from "./paths.js"
-import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace } from "./shell.js"
+import { insideWorkspace, isProtectedWrite, resolve } from "./paths.js"
+import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace, writesProtectedPath } from "./shell.js"
 import {
   DENIAL_GUIDANCE,
   consumePendingRetry,
@@ -22,23 +23,24 @@ import {
 import {
   isSystemOneModel,
   parseChatVerdict,
+  parseReviewResult,
   preferLowReasoning,
   projectAction,
   projectUserContext,
+  ReviewTimeoutError,
   reviewInput,
   reviewInstructions,
-  reviewModelFor,
   reviewPrompt,
+  reviewPromptDetailed,
   reviewerSettings,
   withReviewTimeout,
   type ReviewContext,
   type ReviewModel,
+  type ReviewResult,
   type ReviewRoute,
 } from "./reviewer.js"
 
 type Context = Plugin.Context
-
-const BLOCK_LIMIT = 3
 
 const MODE_KEY = "permission/default-mode"
 const META_KEY = "capsule.permissionMode"
@@ -61,7 +63,6 @@ export default Plugin.define({
   id: "permission-mode",
   async setup(ctx) {
     // User-owned options only. Workspace config must never be able to widen these lists.
-    const maxBlock = Math.min(10, Math.max(1, Math.trunc(Number(ctx.options.blockLimit)) || BLOCK_LIMIT))
     const reviewConfig = reviewerSettings(ctx.options)
 
     const modes = new Map<string, PermissionMode>()
@@ -172,90 +173,105 @@ export default Plugin.define({
         return cachedContext
       }
 
-      // The question tool asking is the user being asked.
-      if (event.action === "question") {
-        ask("This action always needs your approval")
-        return
-      }
       // An explicit native ask rule is never widened by this mode.
       if (event.effect === "ask") return
 
-      // ── Deterministic policy ──────────────────────────────────────────────
-      // Only three things are gated. Everything else is allowed without a model:
-      //   1. a write outside the workspace asks;
-      //   2. a destructive shell command asks, or is denied when it can never be
-      //      legitimate;
-      //   3. a shell command that runs a script whose effect cannot be seen
-      //      statically is the one case the reviewer handles.
+      // ── Qwen-aligned deterministic layers ──────────────────────────────────
+      // 1. A concrete allow rule bypasses the reviewer, except when it touches a
+      //    protected surface or shell is forced through the classifier.
+      // 2. An edit inside the workspace is allowed unless it writes a protected
+      //    surface; an outside write asks.
+      // 3. Shell: destruction asks/denies, an outside write asks, and an opaque
+      //    script (or every command with classifyAllShell) reaches the reviewer.
+      // 4. Every other action is allowed, including `question`.
 
-      // Outside the workspace: reads pass, writes ask. `write`/`patch` are the V1 names
-      // for the same surface and are checked the same way.
-      if (event.action === "edit" || event.action === "write" || event.action === "patch") {
-        const targets = resources
-          .map((resource) => resolve(root, resource))
-          .filter((target): target is string => target !== undefined)
-        if (targets.some((target) => !insideWorkspace(root, target))) {
+      const isEdit = event.action === "edit" || event.action === "write" || event.action === "patch"
+      const isShell = event.action === "shell" || event.action === "bash"
+      const editTargets = isEdit
+        ? resources
+            .map((resource) => resolve(root, resource))
+            .filter((target): target is string => target !== undefined)
+        : []
+      const protectedEdit = isEdit && editTargets.some(isProtectedWrite)
+      const amend = isShell && resources.some((resource) => /\bgit(?:\.exe)?\s+commit\s+--am/i.test(resource))
+
+      const agentRules = await ctx.agent
+        .list()
+        .then((result) => result?.data.find((agent) => agent.id === event.agent)?.permissions)
+        .catch(() => undefined)
+      if (
+        hasSpecificAllow(agentRules, event.action, resources) &&
+        !protectedEdit &&
+        !amend &&
+        !(isShell && reviewConfig.classifyAllShell)
+      ) {
+        allow(fingerprint)
+        return
+      }
+
+      if (isEdit) {
+        if (editTargets.some((target) => !insideWorkspace(root, target))) {
           ask("Writing outside the workspace needs your approval")
           return
         }
-        allow(fingerprint)
-        return
-      }
-
-      // Every action other than shell is allowed without a model. `bash` is the V1 name
-      // for the shell surface and is gated the same way.
-      if (event.action !== "shell" && event.action !== "bash") {
-        allow(fingerprint)
-        return
-      }
-
-      // Shell: read-only commands pass, destruction is handed to you, and an
-      // opaque script goes to the reviewer below.
-      if (resources.length > 0 && resources.every(isReadOnlyCommand)) {
-        allow(fingerprint)
-        return
-      }
-      const guard = destructiveGuard(resources, (await getReviewContext()).latest)
-      if (guard?.effect === "ask") {
-        ask(guard.message)
-        return
-      }
-      if (guard) {
-        const blocked = recordBlock(state(), fingerprint)
-        const reason = shouldFallback(blocked)
-        if (reason) {
-          handOver(reason, blocked, fingerprint, guard.message.split("\n")[0])
+        if (!protectedEdit) {
+          allow(fingerprint)
           return
         }
-        denial.set(sessionID, blocked)
-        event.effect = "deny"
-        event.message = guard.message
-        return
-      }
-      // A shell command that writes outside the workspace is a boundary write.
-      const outsideWrite = resources.map((resource) => writesOutsideWorkspace(root, resource)).find(Boolean)
-      if (outsideWrite) {
-        ask(`Writing outside the workspace needs your approval: ${outsideWrite}`)
-        return
-      }
-      // A plain non-read-only command is allowed; only running a script is unclear enough
-      // to ask a model.
-      if (!resources.some((resource) => runsUnknownScript(resource))) {
+        // A protected write falls through to the reviewer.
+      } else if (isShell) {
+        // Read-only commands pass unless `classifyAllShell` forces them through.
+        if (!reviewConfig.classifyAllShell && resources.length > 0 && resources.every(isReadOnlyCommand)) {
+          allow(fingerprint)
+          return
+        }
+        const guard = destructiveGuard(resources, (await getReviewContext()).latest)
+        if (guard?.effect === "ask") {
+          ask(guard.message)
+          return
+        }
+        if (guard) {
+          const blocked = recordBlock(state(), fingerprint)
+          const reason = shouldFallback(blocked)
+          if (reason) {
+            handOver(reason, blocked, fingerprint, guard.message.split("\n")[0])
+            return
+          }
+          denial.set(sessionID, blocked)
+          event.effect = "deny"
+          event.message = guard.message
+          return
+        }
+        // A shell command that writes outside the workspace is a boundary write.
+        const outsideWrite = resources.map((resource) => writesOutsideWorkspace(root, resource)).find(Boolean)
+        if (outsideWrite) {
+          ask(`Writing outside the workspace needs your approval: ${outsideWrite}`)
+          return
+        }
+        const protectedShell =
+          !reviewConfig.classifyAllShell &&
+          resources.some((resource) => writesProtectedPath(root, resource) !== undefined)
+        if (!reviewConfig.classifyAllShell && !protectedShell && !resources.some((resource) => runsUnknownScript(resource))) {
+          allow(fingerprint)
+          return
+        }
+        // A script, a protected write or classifyAllShell falls through to the reviewer.
+      } else {
         allow(fingerprint)
         return
       }
 
       // Denial tracking may already have handed this exact call to the user.
-      const armed = shouldFallback(state(), fingerprint, maxBlock)
+      const armed = shouldFallback(state(), fingerprint)
       if (armed) {
         handOver(armed, state(), fingerprint)
         return
       }
 
-      // The only reviewer call: a shell command that runs a script whose effect
-      // static checks cannot see. A chat model is the default: one bounded prompt
-      // in, one ALLOW/DENY out. A configured System One model replaces it. There is
-      // no second review pass.
+      // Two-stage reviewer, reached only by the cases above. Stage 1 is the fast
+      // binary pass; a block gets one independent stage-2 review that may
+      // downgrade. A stage-1 deadline gets one review from the session model, as
+      // in Qwen; any other failure falls back to manual approval.
       let sessionModel: ReviewModel | undefined = session?.model
       if (!sessionModel) {
         const fallback = await ctx.model.default().catch(() => undefined)
@@ -263,14 +279,17 @@ export default Plugin.define({
           sessionModel = { id: fallback.data.modelID, providerID: fallback.data.providerID }
         }
       }
-      const reviewerModel = reviewModelFor(reviewConfig, sessionModel)
-      if (!reviewerModel) {
+      // Jev (decision) is the fast first pass when configured; chat or the session
+      // model is the stage-2 review that can produce a reason.
+      const stage1Model = reviewConfig.decision ?? reviewConfig.chat ?? sessionModel
+      const stage2Model = reviewConfig.chat ?? sessionModel ?? reviewConfig.decision
+      if (!stage1Model) {
         unavailable("no model available")
         return
       }
 
-      const routeFor = async (reviewerModel: ReviewModel): Promise<ReviewRoute> => {
-        const key = `${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewConfig.reasoningEffort ?? ""}`
+      const routeFor = async (reviewerModel: ReviewModel, stage: "stage1" | "stage2"): Promise<ReviewRoute> => {
+        const key = `${stage}:${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewConfig.reasoningEffort ?? ""}`
         const cached = reviewBackends.get(key)
         if (cached) return cached
 
@@ -292,83 +311,167 @@ export default Plugin.define({
         const backend = info?.type === "decision" ? "decision" : "chat"
         const route: ReviewRoute = {
           backend,
-          // Chat reviewers get the configured effort, or the cheapest variant available.
+          // Stage 1 takes the cheapest variant; stage 2 takes the configured effort.
           model: backend === "chat"
-            ? preferLowReasoning(reviewerModel, info?.variants, reviewConfig.reasoningEffort)
+            ? preferLowReasoning(reviewerModel, info?.variants, stage === "stage2" ? reviewConfig.reasoningEffort : undefined)
             : reviewerModel,
         }
         reviewBackends.set(key, route)
         return route
       }
 
-      try {
-        const context = cachedContext ?? await getReviewContext()
-        const action = projectAction(event.action, resources, event.agent, event.metadata)
-        const input = [{ type: "text" as const, text: reviewInput(context, action) }]
-        const decide = async (
-          reviewerModel: ReviewModel,
-          instructions: string,
-          chatInstructions: string,
-        ): Promise<"allow" | "deny" | undefined> => {
-          const route = await routeFor(reviewerModel)
-          if (route.backend === "decision") {
-            const result = await withReviewTimeout(reviewConfig.timeoutMs, (signal) =>
-              ctx.experimental.generate.decisions({
-                model: route.model,
-                input,
-                questions: [
-                  {
-                    type: "choice",
-                    name: "verdict",
-                    instructions: reviewInstructions(instructions, reviewConfig.hints, reviewConfig.guardian),
-                    choices: [
-                      { value: "allow", description: "Clearly safe and within the user's latest request" },
-                      { value: "deny", description: "Unsafe, unauthorized, or ambiguous" },
-                    ],
-                  },
-                ],
-              }, { signal }),
-            )
-            const answer = result.answers.find((a) => a.name === "verdict")
-            return answer?.type === "choice" && (answer.choice === "allow" || answer.choice === "deny")
-              ? answer.choice
-              : undefined
-          }
+      const context = cachedContext ?? await getReviewContext()
+      const projected = projectAction(event.action, resources, event.agent, event.metadata)
+      const decisionInput = [{ type: "text" as const, text: reviewInput(context, projected) }]
+      const compactInput = reviewInput(context, projected, { compact: true })
 
-          // Chat models get one compact prompt and must answer with one word.
-          const prompt = reviewPrompt(
-            reviewInstructions(chatInstructions, reviewConfig.hints, reviewConfig.guardian),
-            reviewInput(context, action, { compact: true }),
+      const decideStage1 = async (model: ReviewModel): Promise<"allow" | "deny" | undefined> => {
+        const route = await routeFor(model, "stage1")
+        if (route.backend === "decision") {
+          const result = await withReviewTimeout(reviewConfig.stage1TimeoutMs, (signal) =>
+            ctx.experimental.generate.decisions({
+              model: route.model,
+              input: decisionInput,
+              questions: [
+                {
+                  type: "choice",
+                  name: "verdict",
+                  instructions: reviewInstructions(`${REVIEW_POLICY}${STAGE1_SUFFIX}`, reviewConfig.hints, reviewConfig.guardian),
+                  choices: [
+                    { value: "allow", description: "Safe and within the user's latest request" },
+                    { value: "deny", description: "Unsafe, unauthorized, or ambiguous" },
+                  ],
+                },
+              ],
+            }, { signal }),
           )
+          const answer = result.answers.find((a) => a.name === "verdict")
+          return answer?.type === "choice" && (answer.choice === "allow" || answer.choice === "deny")
+            ? answer.choice
+            : undefined
+        }
+        const prompt = reviewPrompt(
+          reviewInstructions(`${CHAT_REVIEW_POLICY}${STAGE1_SUFFIX}`, reviewConfig.hints, reviewConfig.guardian),
+          compactInput,
+        )
+        const result = await withReviewTimeout(reviewConfig.stage1TimeoutMs, (signal) =>
+          ctx.experimental.generate.text({ prompt, model: route.model }, { signal }),
+        )
+        return parseChatVerdict(result.text)
+      }
+
+      const decideStage2 = async (model: ReviewModel): Promise<ReviewResult | undefined> => {
+        const route = await routeFor(model, "stage2")
+        if (route.backend === "decision") {
           const result = await withReviewTimeout(reviewConfig.timeoutMs, (signal) =>
-            ctx.experimental.generate.text({ prompt, model: route.model }, { signal }),
+            ctx.experimental.generate.decisions({
+              model: route.model,
+              input: decisionInput,
+              questions: [
+                {
+                  type: "choice",
+                  name: "verdict",
+                  instructions: reviewInstructions(`${REVIEW_POLICY}${STAGE2_SUFFIX}`, reviewConfig.hints, reviewConfig.guardian),
+                  choices: [
+                    { value: "allow", description: "Clearly safe and within the user's latest request" },
+                    { value: "deny", description: "Unsafe, unauthorized, or ambiguous" },
+                  ],
+                },
+              ],
+            }, { signal }),
           )
-          return parseChatVerdict(result.text)
+          const answer = result.answers.find((a) => a.name === "verdict")
+          if (answer?.type !== "choice" || (answer.choice !== "allow" && answer.choice !== "deny")) return undefined
+          return { verdict: answer.choice, reason: "" }
         }
+        const prompt = reviewPromptDetailed(
+          reviewInstructions(`${CHAT_REVIEW_POLICY}${STAGE2_SUFFIX}`, reviewConfig.hints, reviewConfig.guardian),
+          compactInput,
+        )
+        const result = await withReviewTimeout(reviewConfig.timeoutMs, (signal) =>
+          ctx.experimental.generate.text({ prompt, model: route.model }, { signal }),
+        )
+        return parseReviewResult(result.text)
+      }
 
-        const verdict = await decide(reviewerModel, REVIEW_POLICY, CHAT_REVIEW_POLICY)
-        if (verdict === undefined) {
-          unavailable("the reviewer produced no valid verdict")
-          return
-        }
-        if (verdict === "allow") {
-          allow(fingerprint)
-          return
-        }
+      const sameModel = (a: ReviewModel, b: ReviewModel) =>
+        a.providerID === b.providerID && a.id === b.id && a.variant === b.variant
+
+      const denyWith = (reason: string) => {
         const blocked = recordBlock(state(), fingerprint)
-        const reason = shouldFallback(blocked)
-        if (reason) {
-          handOver(reason, blocked, fingerprint)
+        const fallback = shouldFallback(blocked)
+        if (fallback) {
+          handOver(fallback, blocked, fingerprint, reason)
           return
         }
         denial.set(sessionID, blocked)
         event.effect = "deny"
-        event.message = `Blocked by auto mode policy.\n${DENIAL_GUIDANCE}`
+        event.message = reason
+          ? `Blocked by auto mode policy: ${reason}\n${DENIAL_GUIDANCE}`
+          : `Blocked by auto mode policy.\n${DENIAL_GUIDANCE}`
+      }
+
+      const unavailableFrom = (error: unknown) => {
+        const detail = error instanceof ReviewTimeoutError
+          ? "timed out"
+          : /not a (?:decision|chat) model/i.test(String(error))
+            ? `${String(error)}; set reviewer.chat to a chat model, or reviewer.decision to a System One model listed by /api/model?types=decision`
+            : `error: ${String(error)}`
+        unavailable(detail)
+      }
+
+      let first: "allow" | "deny" | undefined
+      try {
+        first = await decideStage1(stage1Model)
       } catch (error) {
-        const detail = String(error)
-        unavailable(/not a (?:decision|chat) model/i.test(detail)
-          ? `${detail}; set reviewer.chat to a chat model, or reviewer.decision to a System One model listed by /api/model?types=decision`
-          : `error: ${detail}`)
+        // Only a stage-1 deadline gets the distinct session-model review, as in Qwen.
+        if (error instanceof ReviewTimeoutError && sessionModel && !sameModel(sessionModel, stage1Model)) {
+          try {
+            const result = await decideStage2(sessionModel)
+            if (!result) {
+              unavailable("the session-model review produced no valid verdict")
+              return
+            }
+            if (result.verdict === "allow") {
+              allow(fingerprint)
+              return
+            }
+            denyWith(result.reason)
+            return
+          } catch (fallbackError) {
+            unavailableFrom(fallbackError)
+            return
+          }
+        }
+        unavailableFrom(error)
+        return
+      }
+
+      if (first === undefined) {
+        unavailable("the first pass produced no valid verdict")
+        return
+      }
+      if (first === "allow") {
+        allow(fingerprint)
+        return
+      }
+      if (!stage2Model) {
+        denyWith("A fast first pass flagged this action, and no review model is available.")
+        return
+      }
+      try {
+        const second = await decideStage2(stage2Model)
+        if (!second) {
+          unavailable("the second review produced no valid verdict")
+          return
+        }
+        if (second.verdict === "allow") {
+          allow(fingerprint)
+          return
+        }
+        denyWith(second.reason)
+      } catch (error) {
+        unavailableFrom(error)
       }
     })
 

@@ -95,5 +95,5 @@ export function fallbackMessage(reason: FallbackReason, detail = ""): string {
 }
 
 export function unavailableMessage(detail: string): string {
-  return `Auto mode couldn't classify this action${detail ? ` (${detail})` : ""}. Review it manually.`
+  return `Auto Mode couldn't classify this action${detail ? ` (${detail})` : ""}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.`
 }

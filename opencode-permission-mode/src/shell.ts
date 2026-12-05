@@ -8,7 +8,7 @@
 
 import os from "node:os"
 import path from "node:path"
-import { insideWorkspace, isCredentialPath } from "./paths.js"
+import { insideWorkspace, isCredentialPath, isProtectedWrite } from "./paths.js"
 
 /** Their meaning depends on the shell that evaluates the command. */
 const UNSAFE = "`$|&;<>(){}[]"
@@ -337,14 +337,28 @@ function expandHome(target: string): string {
 /** A write outside the workspace, or undefined. Reads never reach here. */
 export function writesOutsideWorkspace(root: string | undefined, command: string): string | undefined {
   if (!root) return undefined
-  // Global tool configuration lives in the home directory, not the workspace.
+  // Global tool configuration is handled as a protected write (reviewer), not as an
+  // arbitrary outside write (ask).
+  for (const target of writeTargets(command)) {
+    const expanded = expandHome(target)
+    const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(root, expanded)
+    if (!insideWorkspace(root, absolute)) return target
+  }
+  return undefined
+}
+
+/**
+ * A write to a self-modification or persistence surface, or to global tool
+ * configuration. These never auto-approve, even with a specific allow rule.
+ */
+export function writesProtectedPath(root: string | undefined, command: string): string | undefined {
   const plain = stripQuoted(command)
   if (/\bgit\s+config\b[^|;\n]*\s--global\b/.test(plain)) return "git global config (~/.gitconfig)"
   if (/\b(?:npm|pnpm|yarn)\s+config\s+(?:set|delete)\b/.test(plain)) return "user package-manager config (~/.npmrc)"
   for (const target of writeTargets(command)) {
     const expanded = expandHome(target)
-    const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(root, expanded)
-    if (!insideWorkspace(root, absolute)) return target
+    const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(root ?? process.cwd(), expanded)
+    if (isProtectedWrite(absolute)) return target
   }
   return undefined
 }

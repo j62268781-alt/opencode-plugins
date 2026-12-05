@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+  parseReviewResult,
   preferLowReasoning,
   reviewInstructions,
   reviewModelFor,
@@ -13,13 +14,57 @@ const decisionConfig = { provider: "opencode", id: "jev-1.13" }
 const decision = { providerID: "opencode", id: "jev-1.13" }
 const session = { providerID: "test", id: "session-model" }
 
-test("reviewer settings default to a 30 second timeout and no size ceiling", () => {
+test("reviewer settings default to a 30 second stage-2 and 10 second stage-1 timeout", () => {
   assert.equal(reviewerSettings(undefined).timeoutMs, 30_000)
+  assert.equal(reviewerSettings(undefined).stage1TimeoutMs, 10_000)
   assert.equal(reviewerSettings({ reviewer: { timeoutMs: 600_000 } }).timeoutMs, 600_000)
   assert.equal(reviewerSettings({ reviewer: { timeoutMs: "45s" } }).timeoutMs, 45_000)
   assert.equal(reviewerSettings({ reviewer: { timeoutMs: "45000ms" } }).timeoutMs, 45_000)
   // A tiny timeout is clamped to a usable minimum, but there is no upper clamp.
   assert.equal(reviewerSettings({ reviewer: { timeoutMs: 1 } }).timeoutMs, 100)
+})
+
+test("autoMode is the Qwen-aligned hints block", () => {
+  const settings = reviewerSettings({
+    autoMode: {
+      hints: {
+        allow: ["build"],
+        softDeny: ["force push"],
+        deny: ["drop db"],
+        hardDeny: ["send secrets"],
+      },
+      environment: ["registry.npmjs.org"],
+      classifyAllShell: true,
+      classifier: { timeouts: { stage1Ms: "5s", stage2Ms: 45_000 } },
+    },
+  })
+  assert.deepEqual(settings.guardian, {
+    environment: ["registry.npmjs.org"],
+    allow: ["build"],
+    softDeny: ["force push", "drop db"],
+    hardDeny: ["send secrets"],
+  })
+  assert.equal(settings.classifyAllShell, true)
+  assert.equal(settings.stage1TimeoutMs, 5_000)
+  assert.equal(settings.timeoutMs, 45_000)
+})
+
+test("autoMode hints use Qwen's caps", () => {
+  const allow = Array.from({ length: 60 }, (_, index) => `${index}-${"x".repeat(300)}`)
+  const environment = Array.from({ length: 30 }, (_, index) => `env-${index}`)
+  const settings = reviewerSettings({ autoMode: { hints: { allow }, environment } })
+  assert.equal(settings.guardian.allow.length, 50)
+  assert.ok(settings.guardian.allow.every((entry) => entry.length <= 200))
+  assert.equal(settings.guardian.environment.length, 20)
+})
+
+test("stage-2 results parse JSON, labelled text and plain words", () => {
+  assert.deepEqual(parseReviewResult('{"allow": false, "reason": "force push"}'), { verdict: "deny", reason: "force push" })
+  assert.deepEqual(parseReviewResult('{"shouldBlock": true, "reason": "exfil"}'), { verdict: "deny", reason: "exfil" })
+  assert.deepEqual(parseReviewResult('{"verdict": "allow"}'), { verdict: "allow", reason: "" })
+  assert.deepEqual(parseReviewResult("DENY: deletes work"), { verdict: "deny", reason: "deletes work" })
+  assert.deepEqual(parseReviewResult("ALLOW"), { verdict: "allow", reason: "" })
+  assert.equal(parseReviewResult("maybe"), undefined)
 })
 
 test("reviewer accepts chat, decision, reasoning effort and provider names", () => {

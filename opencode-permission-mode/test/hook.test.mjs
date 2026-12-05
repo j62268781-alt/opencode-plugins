@@ -180,20 +180,20 @@ test("every action except shell is allowed without a model", async () => {
   assert.equal(calls.decisions.length, 0)
 })
 
-test("sensitive paths are part of the allowed surface in this mode", async () => {
+test("reads are open; protected writes go to the reviewer", async () => {
   const { hook, calls } = await setup()
   for (const [action, resource] of [
     ["read", "~/.ssh/id_rsa"],
     ["read", "~/.aws/credentials"],
     ["read", ".env"],
     ["edit", ".env"],
-    ["edit", "package.json"],
-    ["edit", ".opencode/settings.json"],
-    ["edit", ".git/config"],
   ]) {
     assert.equal(await reviewed(hook, calls, action, [resource]), "allow", `${action} ${resource}`)
   }
-  assert.equal(calls.decisions.length, 0)
+  for (const resource of ["package.json", ".opencode/settings.json", ".git/config", "AGENTS.md", ".npmrc"]) {
+    assert.equal(await reviewed(hook, calls, "edit", [resource]), "reviewer", resource)
+  }
+  assert.equal(calls.decisions.length, 5)
 })
 
 test("a write outside the workspace asks", async () => {
@@ -351,8 +351,6 @@ test("a shell write outside the workspace asks", async () => {
     "cp a ../outside/b",
     "echo x > D:/outside/x.txt",
     "curl -o ../outside/x https://example.test/x",
-    "git config --global user.email a@b.c",
-    "npm config set registry https://example.test",
   ]) {
     assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)
   }
@@ -372,6 +370,90 @@ test("V1 write and bash action names follow the same rules", async () => {
   assert.equal(await reviewed(hook, calls, "bash", ["node app.js"]), "reviewer")
 })
 
+test("the question tool is allowed; it asks the user itself", async () => {
+  const { hook, calls } = await setup()
+  assert.equal(await reviewed(hook, calls, "question", ["*"]), "allow")
+})
+
+test("a concrete allow rule bypasses the reviewer", async () => {
+  const agents = [
+    {
+      id: "build",
+      permissions: [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "shell", resource: "node app.js", effect: "allow" },
+      ],
+    },
+  ]
+  const { hook, calls } = await setup("auto", { agents })
+  assert.equal(await reviewed(hook, calls, "shell", ["node app.js"]), "allow")
+  assert.equal(calls.decisions.length, 0)
+})
+
+test("an interpreter wildcard allow does not bypass the reviewer", async () => {
+  const agents = [
+    {
+      id: "build",
+      permissions: [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "shell", resource: "node *", effect: "allow" },
+      ],
+    },
+  ]
+  const { hook, calls } = await setup("auto", { agents })
+  assert.equal(await reviewed(hook, calls, "shell", ["node app.js"]), "reviewer")
+})
+
+test("a concrete allow never bypasses a protected write", async () => {
+  const agents = [
+    {
+      id: "build",
+      permissions: [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "edit", resource: "package.json", effect: "allow" },
+      ],
+    },
+  ]
+  const { hook, calls } = await setup("auto", { agents })
+  assert.equal(await reviewed(hook, calls, "edit", ["package.json"]), "reviewer")
+})
+
+test("classifyAllShell sends read-only and plain shell to the reviewer", async () => {
+  const { hook, calls } = await setup("auto", {
+    decisions: ["allow", "allow"],
+    options: { autoMode: { classifyAllShell: true } },
+  })
+  assert.equal(await reviewed(hook, calls, "shell", ["ls"]), "reviewer")
+  assert.equal(await reviewed(hook, calls, "shell", ["git push"]), "reviewer")
+})
+
+test("a shell write to a protected file goes to the reviewer", async () => {
+  const { hook, calls } = await setup()
+  assert.equal(await reviewed(hook, calls, "shell", ["echo X=1 >> .npmrc"]), "reviewer")
+  assert.equal(await reviewed(hook, calls, "shell", ["git config --global user.email x"]), "reviewer")
+})
+
+test("a stage-1 timeout gets one session-model review", async () => {
+  let textCalls = 0
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    options: { reviewer: { chat: { provider: "test", id: "reviewer" }, stage1TimeoutMs: 50 } },
+    sessionModel: { providerID: "test", id: "session-model" },
+    textBehavior: (_request, requestOptions) => {
+      textCalls++
+      if (textCalls === 1) {
+        return new Promise((_resolve, reject) => {
+          requestOptions.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+        })
+      }
+      return { text: "ALLOW" }
+    },
+  })
+  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "allow")
+  assert.equal(calls.text.length, 2)
+  assert.equal(calls.text[1].model.id, "session-model")
+})
+
 test("native ask rules are never widened by auto", async () => {
   const { hook, calls } = await setup()
   assert.equal(await reviewed(hook, calls, "shell", ["rm -rf ./tmp"], "ask"), "ask")
@@ -379,10 +461,12 @@ test("native ask rules are never widened by auto", async () => {
 
 // ── Reviewer, reached only when a shell command runs an opaque script ───────
 
-test("a reviewer block is final and uses exactly one model call", async () => {
-  const { hook, calls } = await setup("auto", { decisions: ["deny"] })
-  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "deny")
-  assert.equal(calls.decisions.length, 1)
+test("a review block is final after stage 2", async () => {
+  const { hook, calls } = await setup("auto", { decisions: ["deny", "deny"] })
+  const input = await outcome(hook, "shell", [SCRIPT])
+  assert.equal(input.effect, "deny")
+  assert.match(input.message, /Blocked by auto mode policy/)
+  assert.equal(calls.decisions.length, 2)
 })
 
 test("the default chat reviewer uses one prompt and never the decision API", async () => {
@@ -395,10 +479,15 @@ test("the default chat reviewer uses one prompt and never the decision API", asy
   assert.ok(calls.requestOptions[0].signal instanceof AbortSignal)
 })
 
-test("a chat reviewer's deny blocks without a second opinion", async () => {
-  const { hook, calls } = await setup("auto", { modelType: "chat", texts: ["DENY"] })
-  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "deny")
-  assert.equal(calls.text.length, 1)
+test("a chat deny is confirmed by stage 2 and carries its reason", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    texts: ["DENY", '{"allow": false, "reason": "destructive git reset"}'],
+  })
+  const input = await outcome(hook, "shell", [SCRIPT])
+  assert.equal(input.effect, "deny")
+  assert.match(input.message, /Blocked by auto mode policy: destructive git reset/)
+  assert.equal(calls.text.length, 2)
   assert.equal(calls.decisions.length, 0)
 })
 
@@ -456,15 +545,16 @@ test("an explicit reviewer variant is never replaced", async () => {
   assert.equal(calls.text[0].model.variant, "high")
 })
 
-test("a configured reasoning effort overrides the automatic lowest variant", async () => {
+test("stage 2 uses the configured reasoning effort while stage 1 takes the cheapest", async () => {
   const { hook, calls } = await setup("auto", {
     modelType: "chat",
     modelVariants: ["high", "medium", "low"],
-    texts: ["ALLOW"],
+    texts: ["DENY", '{"allow": true}'],
     options: { reviewer: { reasoningEffort: "medium" } },
   })
   await outcome(hook, "shell", [SCRIPT])
-  assert.equal(calls.text[0].model.variant, "medium")
+  assert.equal(calls.text[0].model.variant, "low")
+  assert.equal(calls.text[1].model.variant, "medium")
 })
 
 test("chat review sends the compact policy and only the latest two prior turns", async () => {
@@ -532,7 +622,7 @@ test("a configured chat reviewer replaces the session model in one call", async 
   assert.ok(calls.requestOptions[0].signal instanceof AbortSignal)
 })
 
-test("reviewer.decision wins and reviewer.chat is not called", async () => {
+test("stage 1 uses the decision model and stage 2 uses chat", async () => {
   const { hook, calls } = await setup("auto", {
     modelType: "chat",
     decisions: ["deny"],
@@ -544,11 +634,13 @@ test("reviewer.decision wins and reviewer.chat is not called", async () => {
       },
     },
   })
-  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "deny")
+  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "allow")
   assert.deepEqual(calls.decisions.map((request) => request.model), [
     { providerID: "opencode", id: "jev-1.13" },
   ])
-  assert.equal(calls.text.length, 0)
+  assert.deepEqual(calls.text.map((request) => request.model), [
+    { providerID: "test", id: "chat-reviewer" },
+  ])
 })
 
 test("trusted-infrastructure entries reach the reviewer instructions", async () => {
@@ -650,7 +742,9 @@ test("an unavailable reviewer hands the call to the user at once", async () => {
 })
 
 test("the third block in a row goes to the user", async () => {
-  const { hook, calls } = await setup("auto", { decisions: ["deny", "deny", "deny", "deny", "deny", "deny"] })
+  const { hook, calls } = await setup("auto", {
+    decisions: ["deny", "deny", "deny", "deny", "deny", "deny"],
+  })
   for (const name of ["a", "b"]) {
     const input = await outcome(hook, "shell", [`node ${name}.js`])
     assert.equal(input.effect, "deny", name)
@@ -659,17 +753,18 @@ test("the third block in a row goes to the user", async () => {
   const third = await outcome(hook, "shell", ["node c.js"])
   assert.equal(third.effect, "ask")
   assert.match(third.message, /consecutive denial limit/)
-  assert.equal(calls.decisions.length, 3)
+  // Each block is stage 1 plus stage 2: three blocks spend six decisions.
+  assert.equal(calls.decisions.length, 6)
 })
 
 test("retrying a blocked action hands exactly that action to the user", async () => {
-  const { hook, calls } = await setup("auto", { decisions: ["deny", "allow"] })
+  const { hook, calls } = await setup("auto", { decisions: ["deny", "deny", "allow"] })
   assert.equal((await outcome(hook, "shell", ["node a.js"])).effect, "deny")
   assert.equal(await reviewed(hook, calls, "shell", ["node b.js"]), "reviewer")
   const retry = await outcome(hook, "shell", ["node a.js"])
   assert.equal(retry.effect, "ask")
   assert.match(retry.message, /previously blocked this exact action/)
-  assert.equal(calls.decisions.length, 2)
+  assert.equal(calls.decisions.length, 3)
 })
 
 test("destructive blocks count towards the same limit", async () => {
@@ -682,7 +777,8 @@ test("destructive blocks count towards the same limit", async () => {
 })
 
 test("twenty denials in a session hand every later call to the user", async () => {
-  const decisions = Array.from({ length: 20 }, () => ["deny", "allow"]).flat()
+  // Each block is stage 1 plus stage 2; each allowed call is one stage-1 admission.
+  const decisions = Array.from({ length: 20 }, () => ["deny", "deny", "allow"]).flat()
   const { hook, calls } = await setup("auto", { decisions })
   for (let index = 0; index < 20; index++) {
     await outcome(hook, "shell", [`node block-${index}.js`])
@@ -691,8 +787,10 @@ test("twenty denials in a session hand every later call to the user", async () =
   const final = await outcome(hook, "shell", ["node final.js"])
   assert.equal(final.effect, "ask")
   assert.match(final.message, /session denial limit/)
-  // The twentieth block is handed over once it is counted, and the call after it needs no request.
-  assert.equal(calls.decisions.length, 39)
+  // The twentieth block is handed over once it is counted. Once the total cap is
+  // reached, the interleaved allowed call and the final call need no request either:
+  // 19 loops of (stage 1, stage 2, stage 1) plus the twentieth block's two stages.
+  assert.equal(calls.decisions.length, 59)
 })
 
 test("approving a handed-over call lets the reviewer run again", async () => {
