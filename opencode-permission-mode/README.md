@@ -41,14 +41,49 @@ Approving a handed-over call lets the reviewer run again. Rejecting leaves the c
   `Get-*` / `Select-*` / `Sort-*` pipeline cmdlets, and so on. Build and test commands are not
   read-only; they go to the reviewer.
 - `external_directory`: paths outside the workspace may be read.
+- `skill`: loading a skill only injects instructions; every action those instructions lead to
+  still crosses this gate.
+- MCP (`magpie_*`, `mcp_*`) and code-mode (`execute`) calls are **not** on this list: an MCP server
+  is a local subprocess whose side effects this plugin cannot see, so each call goes to the reviewer.
 
 ### What asks you
 
 - `question`: the question tool asking is you being asked.
 - Editing a `.env` file, and any shell command that is not read-only and names one.
 - Editing outside the workspace, including through a symlink that resolves outside it.
-- `git commit --amend`.
+- A non-read-only shell command that writes a protected path: shell startup files (`~/.bashrc`,
+  `~/.zshrc`, `~/.profile`, …), `~/.gitconfig`, `~/.npmrc`, credentials, `.env` files, and agent
+  config. Redirects (`>`, `>>`), `tee`, `dd of=`, `sed -i`, `cp`/`mv` destinations and the
+  PowerShell `Set-Content` / `Out-File` family are all inspected. `git config --global` and
+  `npm`/`pnpm`/`yarn config set` ask as well.
+- `git commit --amend`, `git branch -D`, `chown -R`, `rm -rf *`, and `gh repo create` /
+  `gh release create|edit`.
 - Destructive commands until your latest request mentions discarding work or destroying the stack.
+
+### Deterministic blocks (no model call)
+
+Refused before any reviewer sees them. The first group can never be authorized; the second only
+needs your latest request to name the discarding.
+
+Never authorized — switch to `完全访问` to run one deliberately:
+
+- Recursive deletion of a system, home or repository root: `rm -rf /`, `~`, `$HOME`, `.`, `..`,
+  `.git`, `--no-preserve-root`, and `$VAR/*`.
+- Turning off supervision: `--dangerously-skip-permissions`,
+  `--dangerously-bypass-approvals-and-sandbox`, `--no-sandbox`, `--no-verify`, `--skip-checks`,
+  `--yes-always`, `tmux send-keys`.
+- Piping a download into a shell (`curl … | bash`), piping into `iex`, a bare stdin-driven shell,
+  `sudo`/`su`/`doas`, `mkfs`, `dd if=`, `dd of=/dev/*`, `chmod 777`, and `gh repo delete|archive|rename`
+  / `gh release delete`.
+
+Authorized by the latest request, then the reviewer still judges the exact scope:
+
+- Rewriting remote history: `git push -f` / `--force` / `--force-with-lease`; and work-discarding
+  commands `git reset --hard`, `git checkout .`, `git clean -f`, `git stash drop|clear`,
+  `git restore` (except `--staged`).
+
+Quoted text is treated as data: a commit message that mentions `rm -rf /` is not blocked, while the
+script inside `bash -c "…"` still is.
 
 Reading `.env` files and paths outside the workspace passes without a prompt. Credentials do not:
 files under `.ssh/`, `.aws/`, `.azure/`, `.kube/`, `.docker/`, `.gnupg/`, `.config/gcloud/`,

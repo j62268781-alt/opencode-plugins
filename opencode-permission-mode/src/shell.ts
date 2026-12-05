@@ -6,7 +6,9 @@
  * read-only here; every other command goes to the reviewer.
  */
 
-import { isCredentialPath } from "./paths.js"
+import os from "node:os"
+import path from "node:path"
+import { isCredentialPath, isEnvFile, isProtectedWrite } from "./paths.js"
 
 /** Their meaning depends on the shell that evaluates the command. */
 const UNSAFE = "`$|&;<>(){}[]"
@@ -270,6 +272,66 @@ export function isReadOnlyCommand(command: string): boolean {
   if (args.some((arg) => /^env:/i.test(arg))) return false
   if (args.some((arg) => namesCredential(arg, READS_FILES.has(root)))) return false
   return !hasSideEffect(root, args.filter((arg) => arg.startsWith("-")))
+}
+
+/**
+ * Paths a command writes to, read from redirects and the commands that name a
+ * file to create or replace. Best effort: a miss falls through to the reviewer,
+ * so the only cost of a rough guess is an unnecessary review, never an allow.
+ */
+function writeTargets(command: string): string[] {
+  const targets: string[] = []
+  const add = (value: string | undefined) => {
+    if (!value) return
+    const cleaned = value.replace(/^["']/, "").replace(/["']$/, "")
+    if (!cleaned || cleaned.startsWith("&") || cleaned.startsWith("-")) return
+    if (cleaned.toLowerCase() === "$null") return
+    targets.push(cleaned)
+  }
+  const capture = (pattern: RegExp) => {
+    for (const match of command.matchAll(pattern)) add(match[1] ?? match[2] ?? match[3])
+  }
+  // Redirects, including `2>`; `2>&1` and `2>$null` name no file.
+  capture(/(?:^|[^&>])\d?>>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)
+  capture(/\bof=(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)
+  capture(/\btee\s+(?:-a\s+)?(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)
+  capture(/(?:-OutFile|-FilePath|-Destination)\s+(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/gi)
+  // `curl -o file` and `wget -O file` write the download to that path.
+  capture(/\b(?:curl|wget|iwr|irm|invoke-webrequest)\b[^|;\n]*?\s(?:-o|--output|-outfile)\s+(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/gi)
+  const run = (pattern: RegExp) => {
+    for (const match of command.matchAll(pattern)) {
+      for (const arg of (match[1] ?? "").trim().split(/\s+/)) add(arg)
+    }
+  }
+  // Writers whose non-flag arguments name a file. Copying a secret out is a write to the
+  // destination as well, so every argument is checked, not only the last one.
+  run(/\b(?:cp|mv|install|rsync|rm|tee|touch|truncate|set-content|add-content|out-file|export-csv|export-clixml|new-item|copy-item|move-item|rename-item|remove-item)\b([^|;\n]*)/gi)
+  // `sed -i` rewrites the file it names; without `-i` it is not a write.
+  if (/\bsed\b[^|;\n]*\s-i/.test(command)) run(/\bsed\b([^|;\n]*)/g)
+  return targets
+}
+
+function expandHome(target: string): string {
+  if (target === "~") return os.homedir()
+  return target.startsWith("~/") || target.startsWith("~\\") ? path.join(os.homedir(), target.slice(2)) : target
+}
+
+/**
+ * The protected path a shell command writes to, or undefined. Runs only after a
+ * command has failed the read-only check, so a plain read never reaches here.
+ */
+export function writesProtectedPath(root: string | undefined, command: string): string | undefined {
+  // Global tool configuration is persistence too, and it names no file on the command line.
+  if (/\bgit\s+config\b[^|;\n]*\s--global\b/.test(command)) return "git global config (~/.gitconfig)"
+  if (/\b(?:npm|pnpm|yarn)\s+config\s+(?:set|delete)\b/.test(command)) return "user package-manager config (~/.npmrc)"
+  for (const target of writeTargets(command)) {
+    const expanded = expandHome(target)
+    const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(root ?? process.cwd(), expanded)
+    if (isEnvFile(absolute)) return target
+    if (isCredentialPath(absolute)) return target
+    if (isProtectedWrite(absolute)) return target
+  }
+  return undefined
 }
 
 const ENV_NAME = /^\.env(\.[\w-]+)*$/

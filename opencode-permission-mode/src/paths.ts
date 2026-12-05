@@ -30,6 +30,13 @@ const SELF_MODIFICATION = [
 /** What the global config directory holds that changes agent behaviour. */
 const GLOBAL_SURFACE = /^opencode(\.[^/]*)?\.jsonc?$|^(agents\.md|(agents|commands|skills|plugins|rules|hooks)(\/|$))/
 
+/**
+ * Home files that run code the next time a shell, git or editor starts. Writing
+ * one is persistent execution, so it is never auto-approved.
+ */
+const HOME_PERSISTENCE =
+  /(^|\/)(\.bashrc|\.bash_profile|\.bash_login|\.profile|\.zshrc|\.zprofile|\.zlogin|\.zlogout|\.config\/fish\/config\.fish|\.gitconfig|\.config\/git\/config)$/
+
 const normalize = (value: string) => value.replace(/\\/g, "/").toLowerCase()
 
 function globalConfigDir(): string {
@@ -77,7 +84,11 @@ export function isProtectedWrite(target: string): boolean {
     const normalized = normalize(candidate)
     const global = globalConfigDir()
     if (normalized.startsWith(`${global}/`) && GLOBAL_SURFACE.test(normalized.slice(global.length + 1))) return true
-    return PERSISTENCE.some((pattern) => pattern.test(normalized)) || SELF_MODIFICATION.some((pattern) => pattern.test(normalized))
+    return (
+      HOME_PERSISTENCE.test(normalized) ||
+      PERSISTENCE.some((pattern) => pattern.test(normalized)) ||
+      SELF_MODIFICATION.some((pattern) => pattern.test(normalized))
+    )
   })
 }
 

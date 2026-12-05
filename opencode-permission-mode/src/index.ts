@@ -4,7 +4,7 @@ import { rulesFor } from "./presets.js"
 import { CHAT_REVIEW_POLICY, REVIEW_POLICY, SAFE_TOOLS } from "./classifier.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isCredentialPath, isEnvFile, isProtectedWrite, resolve } from "./paths.js"
-import { isReadOnlyCommand, mentionsEnvFile } from "./shell.js"
+import { isReadOnlyCommand, mentionsEnvFile, writesProtectedPath } from "./shell.js"
 import {
   DENIAL_GUIDANCE,
   consumePendingRetry,
@@ -197,6 +197,11 @@ export default Plugin.define({
         allow(fingerprint)
         return
       }
+      // Loading a skill only injects instructions; the actions they lead to still cross this gate.
+      if (event.action === "skill") {
+        allow(fingerprint)
+        return
+      }
       if (event.action === "edit") {
         const targets = resources.map((resource) => resolve(root, resource)).filter((target): target is string => target !== undefined)
         if (targets.some((target) => !insideWorkspace(root, target))) {
@@ -235,6 +240,13 @@ export default Plugin.define({
           denial.set(sessionID, blocked)
           event.effect = "deny"
           event.message = guard.message
+          return
+        }
+        // A non-read-only command that writes a protected path (shell startup files, credentials,
+        // env files, agent config) is a deterministic checkpoint, not a model judgement.
+        const protectedWrite = resources.map((resource) => writesProtectedPath(root, resource)).find(Boolean)
+        if (protectedWrite) {
+          ask(`Writing to a protected path needs your approval: ${protectedWrite}`)
           return
         }
         if (resources.some(mentionsEnvFile)) {
