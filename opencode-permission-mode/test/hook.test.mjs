@@ -427,16 +427,12 @@ test("auto allows skill loads, MCP tools and code mode without a review", async 
 
 test("built-in tools outside the allow-lists still go to the reviewer", async () => {
   const { hook, calls } = await setup()
-  for (const action of ["webfetch", "websearch", "task"]) {
+  for (const action of ["webfetch", "websearch", "subagent"]) {
     assert.equal(await reviewed(hook, calls, action, ["https://example.com"]), "reviewer", action)
   }
-})
-
-test("allowMcp and allowCodeMode can turn the review back on", async () => {
-  const { hook, calls } = await setup("auto", { options: { allowMcp: false, allowCodeMode: false } })
-  for (const action of ["magpie_call_tool", "context7__resolve-library-id", "execute"]) {
-    assert.equal(await reviewed(hook, calls, action, ["*"]), "reviewer", action)
-  }
+  // MCP and code mode cannot be turned back on: they are always opened.
+  assert.equal(await reviewed(hook, calls, "magpie_call_tool", ["*"]), "allow")
+  assert.equal(await reviewed(hook, calls, "execute", ["*"]), "allow")
   assert.equal(calls.decisions.length, 3)
 })
 

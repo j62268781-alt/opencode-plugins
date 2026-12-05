@@ -43,10 +43,10 @@ Approving a handed-over call lets the reviewer run again. Rejecting leaves the c
 - `external_directory`: paths outside the workspace may be read.
 - `skill`: loading a skill only injects instructions; every action those instructions lead to
   still crosses this gate.
-- MCP tools and code mode: `magpie_*`, `mcp_*`, any `<server>__<tool>` name, names added to
-  `mcpTools`, and `execute`. This mirrors Pi's `"mcp": { "*": "allow" }` decision — an MCP server is
-  a local subprocess whose side effects this gate cannot see, and code mode runs JavaScript the agent
-  writes. Set `allowMcp: false` or `allowCodeMode: false` to send them back to the reviewer.
+- MCP tools and code mode, unconditionally: `magpie_*`, `mcp_*`, the bare `mcp` surface, any
+  `<server>__<tool>` name, and `execute`. This mirrors Pi's `"mcp": { "*": "allow" }` decision — an
+  MCP server is a local subprocess whose side effects this gate cannot see, and code mode runs
+  JavaScript the agent writes. There is no per-tool review and no option to turn it back on.
 
 ### What asks you
 
@@ -225,9 +225,6 @@ Add to global `~/.config/opencode/opencode.json`:
     "options": {
       "safeTools": ["read", "glob", "grep"],
       "blockLimit": 3,
-      "allowMcp": true,
-      "allowCodeMode": true,
-      "mcpTools": [],
       "reviewer": {
         "chat": { "provider": "<provider-id>", "id": "<chat-model-id>" },
         "decision": { "provider": "opencode", "id": "jev-1.13" },
@@ -246,11 +243,10 @@ Add to global `~/.config/opencode/opencode.json`:
 ]
 ```
 
-`blockLimit` is how many blocks in a row lead to asking you instead (default 3). `allowMcp` and
-`allowCodeMode` default to `true`: MCP tools (`magpie_*`, `mcp_*`, `<server>__<tool>`) and
-`execute` skip the reviewer. `mcpTools` adds bare tool names that do not follow those patterns.
-Set either boolean to `false` to review them again. Omitting an option falls back to the built-in
-defaults. The earlier `safeShell` prefix list is no longer read. Put these options only in the
-global config — a repository must not be able to widen them.
+`blockLimit` is how many blocks in a row lead to asking you instead (default 3). MCP tools
+(`magpie_*`, `mcp_*`, `<server>__<tool>`) and `execute` are always allowed and have no option.
+Omitting an option falls back to the built-in defaults. The earlier `safeShell` prefix list is no
+longer read. Put these options only in the global config — a repository must not be able to widen
+them.
 
 The TUI entry is loaded automatically when the plugin is enabled by the connected server, including a remote server. In the remote CLI, run `/permission-mode` to change the active session's mode. Build the Desktop GUI bundle before loading: `npm run build`. Run `npm test` for the simulated-context permission-hook tests.

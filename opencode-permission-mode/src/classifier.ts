@@ -10,8 +10,8 @@ export function isCodeModeTool(action: string): boolean {
 /**
  * A tool that comes from an MCP server rather than OpenCode's built-ins. The
  * hub names its meta-tools `magpie_*`; on-demand tools are `<server>__<tool>`.
- * MCP servers run as local subprocesses, so these are opened wholesale by
- * default and can be reviewed again with `allowMcp: false`.
+ * MCP servers run as local subprocesses, so these are opened wholesale, with no
+ * per-tool review.
  */
 export function isMcpTool(action: string): boolean {
   const name = action.toLowerCase()
