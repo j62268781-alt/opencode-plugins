@@ -12,7 +12,7 @@ export const RULES: Record<PermissionMode, Rule[]> = {
   /**
    * 自动审批: every action is allowed at rule level and gated by
    * `permission.evaluate` instead, which applies the deterministic fast paths
-   * and the two-stage reviewer. Session rules come after the agent's and the
+   * and the single-call reviewer. Session rules come after the agent's and the
    * last match wins, so this also clears the built-in `.env` read prompt.
    */
   auto: [{ action: "*", resource: "*", effect: "allow" }],

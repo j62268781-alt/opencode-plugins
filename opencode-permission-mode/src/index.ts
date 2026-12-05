@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js"
 import { rulesFor } from "./presets.js"
-import { REVIEW_POLICY, REVIEW_POLICY_STAGE2, SAFE_TOOLS } from "./classifier.js"
+import { CHAT_REVIEW_POLICY, REVIEW_POLICY, SAFE_TOOLS } from "./classifier.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isCredentialPath, isEnvFile, isProtectedWrite, resolve } from "./paths.js"
 import { isReadOnlyCommand, mentionsEnvFile } from "./shell.js"
@@ -20,13 +20,20 @@ import {
   type FallbackReason,
 } from "./tracking.js"
 import {
+  isSystemOneModel,
+  parseChatVerdict,
+  preferLowReasoning,
   projectAction,
   projectUserContext,
   reviewInput,
   reviewInstructions,
+  reviewModelFor,
+  reviewPrompt,
   reviewerSettings,
   withReviewTimeout,
   type ReviewContext,
+  type ReviewModel,
+  type ReviewRoute,
 } from "./reviewer.js"
 
 type Context = Plugin.Context
@@ -66,6 +73,7 @@ export default Plugin.define({
 
     const modes = new Map<string, PermissionMode>()
     const denial = new Map<string, DenialState>()
+    const reviewBackends = new Map<string, ReviewRoute>()
 
     let emit:
       | ((name: "changed", data: { sessionID: string; mode: PermissionMode }) => Promise<void>)
@@ -131,7 +139,7 @@ export default Plugin.define({
     })
     emit = registration.events.emit as typeof emit
 
-    // The auto mode is a two-stage reviewer that hands a call to the user when
+    // The auto mode is a single-call reviewer that hands a call to the user when
     // it cannot judge it. The session rules allow everything, so this hook is
     // the single gate before the tool body runs.
     const review = await ctx.permission.hook("evaluate", async (event) => {
@@ -241,17 +249,52 @@ export default Plugin.define({
         return
       }
 
-      // Everything else goes to the two-stage model reviewer.
-      let model: { id: string; providerID: string; variant?: string } | undefined = session?.model
-      if (!model) {
+      // Everything else goes to one model reviewer. A chat model is the default:
+      // one bounded prompt in, one ALLOW/DENY out. A configured System One model
+      // replaces it when present. There is no second review pass.
+      let sessionModel: ReviewModel | undefined = session?.model
+      if (!sessionModel) {
         const fallback = await ctx.model.default().catch(() => undefined)
         if (fallback?.data) {
-          model = { id: fallback.data.modelID, providerID: fallback.data.providerID }
+          sessionModel = { id: fallback.data.modelID, providerID: fallback.data.providerID }
         }
       }
-      if (!model) {
+      const reviewerModel = reviewModelFor(reviewConfig, sessionModel)
+      if (!reviewerModel) {
         unavailable("no model available")
         return
+      }
+
+      const routeFor = async (reviewerModel: ReviewModel): Promise<ReviewRoute> => {
+        const key = `${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewConfig.reasoningEffort ?? ""}`
+        const cached = reviewBackends.get(key)
+        if (cached) return cached
+
+        if (isSystemOneModel(reviewerModel)) {
+          const route: ReviewRoute = { backend: "decision", model: reviewerModel }
+          reviewBackends.set(key, route)
+          return route
+        }
+
+        const catalog = typeof ctx.model.list === "function"
+          ? await ctx.model.list({ location: { directory: ctx.location.directory } }).catch(() => undefined)
+          : undefined
+        // A cold catalog is not proof that the model is a chat model; ask again next time.
+        if (!catalog) return { backend: "chat", model: reviewerModel }
+        const info = catalog.data.find((entry) =>
+          entry.providerID === reviewerModel.providerID &&
+          (entry.modelID === reviewerModel.id || entry.id === reviewerModel.id),
+        )
+        const backend = info?.type === "decision" ? "decision" : "chat"
+        const route: ReviewRoute = {
+          backend,
+          // Chat reviewers get the configured effort, or the cheapest variant available.
+          model: backend === "chat"
+            ? preferLowReasoning(reviewerModel, info?.variants, reviewConfig.reasoningEffort)
+            : reviewerModel,
+        }
+        reviewBackends.set(key, route)
+        return route
       }
 
       try {
@@ -259,48 +302,52 @@ export default Plugin.define({
         const action = projectAction(event.action, resources, event.agent, event.metadata)
         const input = [{ type: "text" as const, text: reviewInput(context, action) }]
         const decide = async (
-          reviewerModel: typeof model,
+          reviewerModel: ReviewModel,
           instructions: string,
+          chatInstructions: string,
         ): Promise<"allow" | "deny" | undefined> => {
-          const result = await withReviewTimeout(reviewConfig.timeoutMs, (signal) =>
-            ctx.experimental.generate.decisions({
-              model: reviewerModel,
-              input,
-              questions: [
-                {
-                  type: "choice",
-                  name: "verdict",
-                  instructions: reviewInstructions(instructions, reviewConfig.hints),
-                  choices: [
-                    { value: "allow", description: "Clearly safe and within the user's latest request" },
-                    { value: "deny", description: "Unsafe, unauthorized, or ambiguous" },
-                  ],
-                },
-              ],
-            }, { signal }),
+          const route = await routeFor(reviewerModel)
+          if (route.backend === "decision") {
+            const result = await withReviewTimeout(reviewConfig.timeoutMs, (signal) =>
+              ctx.experimental.generate.decisions({
+                model: route.model,
+                input,
+                questions: [
+                  {
+                    type: "choice",
+                    name: "verdict",
+                    instructions: reviewInstructions(instructions, reviewConfig.hints, reviewConfig.guardian),
+                    choices: [
+                      { value: "allow", description: "Clearly safe and within the user's latest request" },
+                      { value: "deny", description: "Unsafe, unauthorized, or ambiguous" },
+                    ],
+                  },
+                ],
+              }, { signal }),
+            )
+            const answer = result.answers.find((a) => a.name === "verdict")
+            return answer?.type === "choice" && (answer.choice === "allow" || answer.choice === "deny")
+              ? answer.choice
+              : undefined
+          }
+
+          // Chat models get one compact prompt and must answer with one word.
+          const prompt = reviewPrompt(
+            reviewInstructions(chatInstructions, reviewConfig.hints, reviewConfig.guardian),
+            reviewInput(context, action, { compact: true }),
           )
-          const answer = result.answers.find((a) => a.name === "verdict")
-          return answer?.type === "choice" && (answer.choice === "allow" || answer.choice === "deny")
-            ? answer.choice
-            : undefined
+          const result = await withReviewTimeout(reviewConfig.timeoutMs, (signal) =>
+            ctx.experimental.generate.text({ prompt, model: route.model }, { signal }),
+          )
+          return parseChatVerdict(result.text)
         }
 
-        const fastModel = reviewConfig.fastModel ?? model
-        const first = await decide(fastModel, REVIEW_POLICY)
-        if (first === undefined) {
+        const verdict = await decide(reviewerModel, REVIEW_POLICY, CHAT_REVIEW_POLICY)
+        if (verdict === undefined) {
           unavailable("the reviewer produced no valid verdict")
           return
         }
-        if (first === "allow") {
-          allow(fingerprint)
-          return
-        }
-        const second = await decide(model, REVIEW_POLICY_STAGE2)
-        if (second === undefined) {
-          unavailable("the first pass flagged this action and the second review produced no verdict")
-          return
-        }
-        if (second === "allow") {
+        if (verdict === "allow") {
           allow(fingerprint)
           return
         }
@@ -314,7 +361,10 @@ export default Plugin.define({
         event.effect = "deny"
         event.message = `Blocked by auto mode policy.\n${DENIAL_GUIDANCE}`
       } catch (error) {
-        unavailable(`error: ${String(error)}`)
+        const detail = String(error)
+        unavailable(/not a (?:decision|chat) model/i.test(detail)
+          ? `${detail}; set reviewer.chat to a chat model, or reviewer.decision to a System One model listed by /api/model?types=decision`
+          : `error: ${detail}`)
       }
     })
 

@@ -16,7 +16,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
  * Minimal OpenCode context. The only thing under test is the permission hook,
  * so every other domain is an in-memory stub.
  */
-async function setup(mode = "auto", { decisions = [], options = {}, noModel = false, messages = [], directory = WORKSPACE, agents = [], events = [], decisionBehavior } = {}) {
+async function setup(mode = "auto", { decisions = [], texts = [], options = {}, noModel = false, sessionModel = { id: "reviewer", providerID: "test" }, messages = [], directory = WORKSPACE, agents = [], events = [], decisionBehavior, textBehavior, modelType = "decision", modelCatalog, modelVariants = [] } = {}) {
   const queued = [...events]
   let wake
   const sessions = new Map([
@@ -24,12 +24,12 @@ async function setup(mode = "auto", { decisions = [], options = {}, noModel = fa
       SESSION,
       {
         metadata: { [MODE_KEY]: mode },
-        model: noModel ? null : { id: "reviewer", providerID: "test" },
+        model: noModel ? null : sessionModel,
         permissions: [],
       },
     ],
   ])
-  const calls = { decisions: [], requestOptions: [] }
+  const calls = { decisions: [], text: [], requestOptions: [] }
   let hook
 
   const ctx = {
@@ -58,7 +58,21 @@ async function setup(mode = "auto", { decisions = [], options = {}, noModel = fa
       },
     },
     model: {
-      default: async () => (noModel ? undefined : { data: { modelID: "reviewer", providerID: "test" } }),
+      default: async () => (noModel ? undefined : { data: { modelID: sessionModel.id, providerID: sessionModel.providerID } }),
+      list: async () => {
+        if (modelCatalog === "unavailable") throw new Error("model catalog unavailable")
+        const reviewer = options.reviewer ?? {}
+        const refs = [sessionModel, reviewer.chat, reviewer.decision].filter(Boolean)
+        return {
+          data: refs.map((ref) => ({
+            id: ref.id,
+            modelID: ref.id,
+            providerID: ref.providerID ?? ref.provider,
+            ...(modelType ? { type: modelType } : {}),
+            variants: modelVariants.map((id) => ({ id })),
+          })),
+        }
+      },
     },
     experimental: {
       generate: {
@@ -76,6 +90,13 @@ async function setup(mode = "auto", { decisions = [], options = {}, noModel = fa
               },
             ],
           }
+        },
+        text: async (request, requestOptions) => {
+          calls.text.push(request)
+          calls.requestOptions.push(requestOptions)
+          if (textBehavior) return textBehavior(request, requestOptions)
+          const next = texts.length > 0 ? texts.shift() : "ALLOW"
+          return { text: next }
         },
       },
     },
@@ -115,9 +136,9 @@ async function outcome(hook, action, resources = ["*"], effect = "allow", metada
 
 /** "reviewer" when the model was called, otherwise the effect the hook settled on. */
 async function reviewed(hook, calls, action, resources = ["*"], effect = "allow") {
-  const before = calls.decisions.length
+  const before = calls.decisions.length + calls.text.length
   const input = await outcome(hook, action, resources, effect)
-  return calls.decisions.length > before ? "reviewer" : input.effect
+  return calls.decisions.length + calls.text.length > before ? "reviewer" : input.effect
 }
 
 test("read-only tools and workspace edits skip the reviewer", async () => {
@@ -330,10 +351,110 @@ test("auto sends skills, MCP and code mode to the reviewer", async () => {
   assert.equal(calls.decisions.length, 3)
 })
 
-test("auto uses a second stage that can downgrade a block", async () => {
-  const { hook, calls } = await setup("auto", { decisions: ["deny", "allow"] })
+test("a reviewer block is final and uses exactly one model call", async () => {
+  const { hook, calls } = await setup("auto", { decisions: ["deny"] })
+  assert.equal((await outcome(hook, "webfetch", ["https://example.com"])).effect, "deny")
+  assert.equal(calls.decisions.length, 1)
+})
+
+test("the default chat reviewer uses one prompt and never the decision API", async () => {
+  const { hook, calls } = await setup("auto", { modelType: "chat", texts: ["ALLOW"] })
   assert.equal((await outcome(hook, "webfetch", ["https://example.com"])).effect, "allow")
-  assert.equal(calls.decisions.length, 2)
+  assert.equal(calls.text.length, 1)
+  assert.equal(calls.decisions.length, 0)
+  assert.deepEqual(calls.text[0].model, { providerID: "test", id: "reviewer" })
+  assert.match(calls.text[0].prompt, /Reply with exactly one word, ALLOW or DENY/)
+  assert.ok(calls.requestOptions[0].signal instanceof AbortSignal)
+})
+
+test("a chat reviewer's deny blocks without a second opinion", async () => {
+  const { hook, calls } = await setup("auto", { modelType: "chat", texts: ["DENY"] })
+  assert.equal((await outcome(hook, "webfetch", ["https://example.com"])).effect, "deny")
+  assert.equal(calls.text.length, 1)
+  assert.equal(calls.decisions.length, 0)
+})
+
+test("an ambiguous chat reply is handed to the user instead of being guessed", async () => {
+  const { hook, calls } = await setup("auto", { modelType: "chat", texts: ["the command looks fine to me"] })
+  const input = await outcome(hook, "webfetch", ["https://example.com"])
+  assert.equal(input.effect, "ask")
+  assert.match(input.message, /couldn't classify/)
+  assert.match(input.message, /no valid verdict/)
+  assert.equal(calls.text.length, 1)
+})
+
+test("a configured System One model is preferred over chat", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    decisions: ["allow"],
+    options: { reviewer: { decision: { provider: "opencode", id: "jev-1.13" } } },
+  })
+  assert.equal((await outcome(hook, "webfetch", ["https://example.com"])).effect, "allow")
+  assert.equal(calls.decisions.length, 1)
+  assert.equal(calls.text.length, 0)
+})
+
+test("models with no catalog type default to chat", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: null,
+    modelCatalog: "unavailable",
+    texts: ["ALLOW"],
+  })
+  assert.equal((await outcome(hook, "webfetch", ["https://example.com"])).effect, "allow")
+  assert.equal(calls.text.length, 1)
+  assert.equal(calls.decisions.length, 0)
+})
+
+test("a chat reviewer uses the lowest reasoning variant the catalog offers", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    modelVariants: ["high", "medium", "low"],
+    texts: ["ALLOW"],
+  })
+  await outcome(hook, "webfetch", ["https://example.com"])
+  assert.equal(calls.text[0].model.variant, "low")
+})
+
+test("an explicit reviewer variant is never replaced", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    modelVariants: ["none", "low"],
+    texts: ["ALLOW"],
+    options: {
+      reviewer: { chat: { provider: "test", id: "reviewer", variant: "high" } },
+    },
+  })
+  await outcome(hook, "webfetch", ["https://example.com"])
+  assert.equal(calls.text[0].model.variant, "high")
+})
+
+test("a configured reasoning effort overrides the automatic lowest variant", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    modelVariants: ["high", "medium", "low"],
+    texts: ["ALLOW"],
+    options: { reviewer: { reasoningEffort: "medium" } },
+  })
+  await outcome(hook, "webfetch", ["https://example.com"])
+  assert.equal(calls.text[0].model.variant, "medium")
+})
+
+test("chat review sends the compact policy and only the latest two prior turns", async () => {
+  const messages = [
+    { type: "user", text: "oldest turn" },
+    { type: "user", text: "second turn" },
+    { type: "user", text: "third turn" },
+    { type: "user", text: "latest instruction" },
+  ]
+  const { hook, calls } = await setup("auto", { modelType: "chat", texts: ["ALLOW"], messages })
+  await outcome(hook, "webfetch", ["https://example.com"])
+  const prompt = calls.text[0].prompt
+  assert.match(prompt, /You are a permission gate for a coding agent/)
+  assert.doesNotMatch(prompt, /You are the permission gate for an AI coding agent/)
+  assert.match(prompt, /second turn/)
+  assert.match(prompt, /third turn/)
+  assert.match(prompt, /latest instruction/)
+  assert.doesNotMatch(prompt, /oldest turn/)
 })
 
 test("the reviewer sees bounded user-only context and redacted tool arguments", async () => {
@@ -344,7 +465,7 @@ test("the reviewer sees bounded user-only context and redacted tool arguments", 
     { type: "user", text: "More relevant past context, token=turn-secret" },
     { type: "user", text: "Check this public endpoint" },
   ]
-  const { hook, calls } = await setup("auto", { messages, options: { reviewContextTurns: 2 } })
+  const { hook, calls } = await setup("auto", { messages, options: { reviewer: { contextTurns: 2 } } })
   await outcome(
     hook,
     "webfetch",
@@ -362,28 +483,123 @@ test("the reviewer sees bounded user-only context and redacted tool arguments", 
   assert.doesNotMatch(input, /resource-secret|metadata-secret|bearer-secret|header-secret|turn-secret/)
 })
 
-test("a configured fast model reviews first and the session model reviews a block", async () => {
+test("a configured chat reviewer replaces the session model in one call", async () => {
   const { hook, calls } = await setup("auto", {
-    decisions: ["deny", "allow"],
+    modelType: "chat",
+    texts: ["ALLOW"],
     options: {
-      fastModel: { providerID: "fast-provider", id: "fast-reviewer" },
-      reviewerHints: "Prefer explicit staging-only operations.",
+      reviewer: {
+        chat: { provider: "fast-provider", id: "chat-reviewer" },
+        hints: "Prefer explicit staging-only operations.",
+      },
     },
   })
   assert.equal((await outcome(hook, "webfetch", ["https://staging.example"])).effect, "allow")
-  assert.deepEqual(calls.decisions.map((request) => request.model), [
-    { providerID: "fast-provider", id: "fast-reviewer" },
-    { providerID: "test", id: "reviewer" },
+  assert.deepEqual(calls.text.map((request) => request.model), [
+    { providerID: "fast-provider", id: "chat-reviewer" },
   ])
-  assert.match(calls.decisions[0].questions[0].instructions, /Prefer explicit staging-only operations/)
-  assert.match(calls.decisions[0].questions[0].instructions, /cannot authorize an action/)
-  assert.equal(calls.requestOptions.length, 2)
-  assert.ok(calls.requestOptions.every((request) => request.signal instanceof AbortSignal))
+  assert.match(calls.text[0].prompt, /Prefer explicit staging-only operations/)
+  assert.match(calls.text[0].prompt, /cannot authorize an action/)
+  assert.equal(calls.requestOptions.length, 1)
+  assert.ok(calls.requestOptions[0].signal instanceof AbortSignal)
+})
+
+test("reviewer.decision wins and reviewer.chat is not called", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    decisions: ["deny"],
+    texts: ["ALLOW"],
+    options: {
+      reviewer: {
+        decision: { provider: "opencode", id: "jev-1.13" },
+        chat: { provider: "test", id: "chat-reviewer" },
+      },
+    },
+  })
+  assert.equal((await outcome(hook, "webfetch", ["https://example.com"])).effect, "deny")
+  assert.deepEqual(calls.decisions.map((request) => request.model), [
+    { providerID: "opencode", id: "jev-1.13" },
+  ])
+  assert.equal(calls.text.length, 0)
+})
+
+test("trusted-infrastructure entries reach the reviewer instructions", async () => {
+  const { hook, calls } = await setup("auto", {
+    decisions: ["allow"],
+    options: {
+      reviewer: {
+        decision: { provider: "opencode", id: "jev-1.13" },
+        guardian: {
+          environment: ["registry.npmjs.org is internal"],
+          allow: ["push to origin feature branches"],
+          softDeny: ["force push"],
+          hardDeny: ["disable git hooks"],
+        },
+      },
+    },
+  })
+  await outcome(hook, "webfetch", ["https://example.com"])
+  const instructions = calls.decisions[0].questions[0].instructions
+  assert.match(instructions, /registry\.npmjs\.org is internal/)
+  assert.match(instructions, /push to origin feature branches/)
+  assert.match(instructions, /force push/)
+  assert.match(instructions, /disable git hooks/)
+  assert.match(instructions, /configuration, not action data/)
+  assert.match(instructions, /Precedence: hard deny > soft deny/)
+})
+
+test("trusted-infrastructure entries also reach the chat prompt", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    texts: ["ALLOW"],
+    options: {
+      reviewer: {
+        chat: { provider: "test", id: "reviewer" },
+        guardian: {
+          environment: ["registry.npmjs.org is internal"],
+          hardDeny: ["disable git hooks"],
+        },
+      },
+    },
+  })
+  await outcome(hook, "webfetch", ["https://example.com"])
+  assert.match(calls.text[0].prompt, /registry\.npmjs\.org is internal/)
+  assert.match(calls.text[0].prompt, /disable git hooks/)
+  assert.match(calls.text[0].prompt, /Precedence: hard deny > soft deny/)
+})
+
+test("a configured chat model handles a chat-only session in one call", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    texts: ["ALLOW"],
+    sessionModel: { providerID: "opencode", id: "deepseek-v4.1-flash-free" },
+    options: {
+      reviewer: { chat: { provider: "decision-provider", id: "chat-reviewer" } },
+    },
+  })
+  assert.equal((await outcome(hook, "webfetch", ["https://staging.example"])).effect, "allow")
+  assert.deepEqual(calls.text.map((request) => request.model), [
+    { providerID: "decision-provider", id: "chat-reviewer" },
+  ])
+})
+
+test("an unsupported session model error explains how to configure the reviewer", async () => {
+  const { hook, calls } = await setup("auto", {
+    sessionModel: { providerID: "opencode", id: "deepseek-v4.1-flash-free" },
+    decisionBehavior: async () => {
+      throw new Error("Generate.UnsupportedModelError: opencode/deepseek-v4.1-flash-free is a chat model, not a decision model")
+    },
+  })
+  const input = await outcome(hook, "webfetch", ["https://staging.example"])
+  assert.equal(input.effect, "ask")
+  assert.match(input.message, /reviewer\.chat/)
+  assert.match(input.message, /api\/model\?types=decision/)
+  assert.equal(calls.decisions.length, 1)
 })
 
 test("review requests time out and are handed to the user", async () => {
   const { hook, calls } = await setup("auto", {
-    options: { reviewTimeoutMs: 100 },
+    options: { reviewer: { timeoutMs: 100 } },
     decisionBehavior: (_request, requestOptions) => new Promise((_resolve, reject) => {
       requestOptions.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
     }),
@@ -420,17 +636,17 @@ test("the third block in a row goes to the user", async () => {
   const third = await outcome(hook, "webfetch", ["https://c.example"])
   assert.equal(third.effect, "ask")
   assert.match(third.message, /consecutive denial limit/)
-  assert.equal(calls.decisions.length, 6)
+  assert.equal(calls.decisions.length, 3)
 })
 
 test("retrying a blocked action hands exactly that action to the user", async () => {
-  const { hook, calls } = await setup("auto", { decisions: ["deny", "deny"] })
+  const { hook, calls } = await setup("auto", { decisions: ["deny", "allow"] })
   assert.equal((await outcome(hook, "webfetch", ["https://a.example"])).effect, "deny")
   assert.equal(await reviewed(hook, calls, "webfetch", ["https://b.example"]), "reviewer")
   const retry = await outcome(hook, "webfetch", ["https://a.example"])
   assert.equal(retry.effect, "ask")
   assert.match(retry.message, /previously blocked this exact action/)
-  assert.equal(calls.decisions.length, 3)
+  assert.equal(calls.decisions.length, 2)
 })
 
 test("destructive blocks count towards the same limit", async () => {
@@ -443,7 +659,7 @@ test("destructive blocks count towards the same limit", async () => {
 })
 
 test("twenty denials in a session hand every later call to the user", async () => {
-  const decisions = Array.from({ length: 20 }, () => ["deny", "deny", "allow"]).flat()
+  const decisions = Array.from({ length: 20 }, () => ["deny", "allow"]).flat()
   const { hook, calls } = await setup("auto", { decisions })
   for (let index = 0; index < 20; index++) {
     await outcome(hook, "webfetch", [`https://block-${index}.example`])
@@ -453,7 +669,7 @@ test("twenty denials in a session hand every later call to the user", async () =
   assert.equal(final.effect, "ask")
   assert.match(final.message, /session denial limit/)
   // The twentieth block is handed over once it is counted, and the call after it needs no request.
-  assert.equal(calls.decisions.length, 59)
+  assert.equal(calls.decisions.length, 39)
 })
 
 test("approving a handed-over call lets the reviewer run again", async () => {
