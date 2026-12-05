@@ -8,7 +8,7 @@
 
 import os from "node:os"
 import path from "node:path"
-import { isCredentialPath, isEnvFile, isProtectedWrite } from "./paths.js"
+import { insideWorkspace, isCredentialPath } from "./paths.js"
 
 /** Their meaning depends on the shell that evaluates the command. */
 const UNSAFE = "`$|&;<>(){}[]"
@@ -279,6 +279,14 @@ export function isReadOnlyCommand(command: string): boolean {
  * file to create or replace. Best effort: a miss falls through to the reviewer,
  * so the only cost of a rough guess is an unnecessary review, never an allow.
  */
+/** Quoted text is data, not a command; a message that mentions `rm` is not a delete. */
+function stripQuoted(command: string): string {
+  return command.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, " ")
+}
+
+/** Commands whose non-flag arguments name a file they create or replace. */
+const WRITER = /^(?:cp|mv|install|rsync|rm|rmdir|tee|touch|truncate|sed|dd|set-content|add-content|out-file|export-csv|export-clixml|new-item|copy-item|move-item|rename-item|remove-item)(?:\.exe)?$/i
+
 function writeTargets(command: string): string[] {
   const targets: string[] = []
   const add = (value: string | undefined) => {
@@ -288,26 +296,36 @@ function writeTargets(command: string): string[] {
     if (cleaned.toLowerCase() === "$null") return
     targets.push(cleaned)
   }
-  const capture = (pattern: RegExp) => {
-    for (const match of command.matchAll(pattern)) add(match[1] ?? match[2] ?? match[3])
+  // Redirect targets can be quoted and may sit anywhere in a line.
+  for (const match of command.matchAll(/(?:^|[^&>])\d?>>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)) {
+    add(match[1] ?? match[2] ?? match[3])
   }
-  // Redirects, including `2>`; `2>&1` and `2>$null` name no file.
-  capture(/(?:^|[^&>])\d?>>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)
-  capture(/\bof=(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)
-  capture(/\btee\s+(?:-a\s+)?(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)
-  capture(/(?:-OutFile|-FilePath|-Destination)\s+(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/gi)
-  // `curl -o file` and `wget -O file` write the download to that path.
-  capture(/\b(?:curl|wget|iwr|irm|invoke-webrequest)\b[^|;\n]*?\s(?:-o|--output|-outfile)\s+(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/gi)
-  const run = (pattern: RegExp) => {
-    for (const match of command.matchAll(pattern)) {
-      for (const arg of (match[1] ?? "").trim().split(/\s+/)) add(arg)
+  // A writer is only a writer at the start of a segment, so a quoted message that
+  // mentions `rm` or `cp` is not read as a command.
+  for (const raw of stripQuoted(command).split(/\s*(?:\|\||&&|[;|\n])\s*/)) {
+    const tokens = raw.trim().split(/\s+/).filter(Boolean)
+    if (tokens.length === 0) continue
+    const root = tokens[0]!.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")
+    const args = tokens.slice(1)
+    if (root === "curl" || root === "wget" || root === "iwr" || root === "irm" || root === "invoke-webrequest") {
+      for (let index = 0; index < args.length; index++) {
+        if (/^(?:-o|--output|-outfile)$/i.test(args[index]!)) add(args[index + 1])
+      }
+      continue
     }
+    if (root === "dd") {
+      for (const arg of args) if (/^of=/i.test(arg)) add(arg.slice(3))
+      continue
+    }
+    if (!WRITER.test(root)) continue
+    // `sed -i` rewrites the file it names; without `-i` it is not a write.
+    if (root === "sed" && !args.some((arg) => /^-i/.test(arg))) continue
+    if (root === "tee") {
+      add(args.find((arg) => !arg.startsWith("-")))
+      continue
+    }
+    for (const arg of args) if (!arg.startsWith("-")) add(arg)
   }
-  // Writers whose non-flag arguments name a file. Copying a secret out is a write to the
-  // destination as well, so every argument is checked, not only the last one.
-  run(/\b(?:cp|mv|install|rsync|rm|tee|touch|truncate|set-content|add-content|out-file|export-csv|export-clixml|new-item|copy-item|move-item|rename-item|remove-item)\b([^|;\n]*)/gi)
-  // `sed -i` rewrites the file it names; without `-i` it is not a write.
-  if (/\bsed\b[^|;\n]*\s-i/.test(command)) run(/\bsed\b([^|;\n]*)/g)
   return targets
 }
 
@@ -316,48 +334,59 @@ function expandHome(target: string): string {
   return target.startsWith("~/") || target.startsWith("~\\") ? path.join(os.homedir(), target.slice(2)) : target
 }
 
-/**
- * The protected path a shell command writes to, or undefined. Runs only after a
- * command has failed the read-only check, so a plain read never reaches here.
- */
-export function writesProtectedPath(root: string | undefined, command: string): string | undefined {
-  // Global tool configuration is persistence too, and it names no file on the command line.
-  if (/\bgit\s+config\b[^|;\n]*\s--global\b/.test(command)) return "git global config (~/.gitconfig)"
-  if (/\b(?:npm|pnpm|yarn)\s+config\s+(?:set|delete)\b/.test(command)) return "user package-manager config (~/.npmrc)"
+/** A write outside the workspace, or undefined. Reads never reach here. */
+export function writesOutsideWorkspace(root: string | undefined, command: string): string | undefined {
+  if (!root) return undefined
+  // Global tool configuration lives in the home directory, not the workspace.
+  const plain = stripQuoted(command)
+  if (/\bgit\s+config\b[^|;\n]*\s--global\b/.test(plain)) return "git global config (~/.gitconfig)"
+  if (/\b(?:npm|pnpm|yarn)\s+config\s+(?:set|delete)\b/.test(plain)) return "user package-manager config (~/.npmrc)"
   for (const target of writeTargets(command)) {
     const expanded = expandHome(target)
-    const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(root ?? process.cwd(), expanded)
-    if (isEnvFile(absolute)) return target
-    if (isCredentialPath(absolute)) return target
-    if (isProtectedWrite(absolute)) return target
+    const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(root, expanded)
+    if (!insideWorkspace(root, absolute)) return target
   }
   return undefined
 }
 
-const ENV_NAME = /^\.env(\.[\w-]+)*$/
-const ENV_FILE_TEXT = /(^|[^\w.-])\.env(\.[\w-]+)*(?=$|[^\w-])/g
+/** Programs that run a file or inline code, so their effect is invisible to static checks. */
+const INTERPRETERS = new Set([
+  "bash", "sh", "zsh", "fish", "dash", "ksh", "pwsh", "powershell", "cmd",
+  "node", "nodejs", "deno", "bun", "tsx", "ts-node", "python", "python3", "py",
+  "perl", "ruby", "php", "lua", "rscript", "java", "swift", "dart",
+])
+/** Package, build and task managers that run a project script. */
+const MANAGERS = new Set(["npm", "pnpm", "yarn", "cargo", "go", "dotnet", "gradle", "mvn", "msbuild", "flutter", "make", "just", "task", "pytest", "tox", "nox"])
+/** Package installers that fetch and run a named package. */
+const FETCH_RUNNERS = new Set(["npx", "pnpx", "bunx"])
+/** A subcommand that only reports, and never runs project code. */
+const QUERY_SUBCOMMAND = /^(?:--version|-v|version|list|ls|info|view|outdated|audit|why|config|tree|metadata|env|help|--help)$/i
+const VERSION_FLAG = /^(?:--?version|--help|-v|-h)$/i
 
-/** True when the command names an env file other than the `.env.example` template. */
-export function mentionsEnvFile(command: string): boolean {
-  const tokens = words(command)
-  if (!tokens) {
-    // A command with syntax the reader cannot judge is checked by its raw text.
-    return [...command.matchAll(ENV_FILE_TEXT)].some((match) => match[0].toLowerCase().endsWith(".env.example") === false)
-  }
-  let prose = false
-  for (const token of tokens.slice(1)) {
-    // The value of a message option is prose, not a path.
-    if (prose) {
-      prose = false
-      continue
-    }
-    if (["-m", "--message", "--subject", "--body"].includes(token)) {
-      prose = true
-      continue
-    }
-    const value = token.startsWith("-") ? token.slice(token.lastIndexOf("=") + 1) : token
-    const name = value.replace(/\\/g, "/").split("/").pop() ?? ""
-    if (ENV_NAME.test(name) && name !== ".env.example") return true
-  }
-  return false
+/**
+ * True when a shell command runs a script or inline code whose effect cannot be
+ * determined from the command line: an interpreter, a project script through a
+ * package manager, or a local executable. Only these commands reach the reviewer.
+ */
+export function runsUnknownScript(command: string): boolean {
+  const trimmed = command.trim().replace(/^["']/, "")
+  // ./deploy.sh, .\run.ps1 and other relative executables.
+  if (/^[.][\\/]/.test(trimmed)) return true
+  const parts = trimmed.split(/\s+/).filter(Boolean)
+  const first = parts[0]?.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.(?:exe|cmd|bat|ps1)$/, "")
+  if (!first) return false
+  if (/^(?:source|eval)$/.test(first)) return true
+  const args = parts.slice(1)
+  if (args.length > 0 && args.every((arg) => VERSION_FLAG.test(arg))) return false
+  if (FETCH_RUNNERS.has(first)) return args.length > 0
+  if (INTERPRETERS.has(first)) return true
+  // A search that runs a helper program per file is script execution too.
+  if (first === "rg" || first === "ripgrep") return args.some((arg) => /^--pre/.test(arg))
+  if (first === "find") return args.some((arg) => /^-(?:exec|execdir|ok|okdir)$/.test(arg))
+  if (!MANAGERS.has(first)) return false
+  if (first === "make" || first === "just" || first === "task") return true
+  const subcommand = args.find((arg) => !arg.startsWith("-"))?.toLowerCase()
+  return !subcommand || !QUERY_SUBCOMMAND.test(subcommand)
 }
+
+

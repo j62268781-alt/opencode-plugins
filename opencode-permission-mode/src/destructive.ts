@@ -32,6 +32,8 @@ const CATASTROPHIC_DELETE = [
 ]
 /** `rm -rf *` removes everything in the working directory. */
 const RECURSIVE_WILDCARD_DELETE = /\brm\s+-(?:rf|fr)\s+(?:\.\/)?\*\s*$/i
+/** A `find` that deletes or shells out to a delete is destructive too. */
+const FIND_DELETE = /\bfind\b[^|;\n]*(?:-delete\b|-exec(?:dir)?\s+(?:rm|rmdir|shred)\b)/i
 
 /** Flags that turn off the permission layer or bypass hooks. */
 const SUPERVISION_BYPASS = [
@@ -178,6 +180,9 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     }
 
     // 2. Asks. A mistake here costs work, but the user may still choose to make it.
+    if (FIND_DELETE.test(expanded)) {
+      return ask("A find that deletes files is destructive. Confirm to continue.")
+    }
     const recursiveDelete = RECURSIVE_WILDCARD_DELETE.exec(expanded)
     if (recursiveDelete) {
       return ask(`"${recursiveDelete[0]}" removes everything in the working directory. Confirm to continue.`)

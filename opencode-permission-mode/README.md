@@ -6,7 +6,7 @@ Session-scoped permission presets with a Desktop session-header selector and a C
 
 | Mode | Behaviour |
 |---|---|
-| `auto` (自动审批, default) | Qwen auto-mode layers with one reviewer call per action. Read-only tools, workspace edits and read-only shell commands skip the reviewer; protected paths, skills, MCP, code mode and everything else go through it. Destructive git and IaC commands are blocked before the reviewer. A deny is final; the third block in a row hands the call to you. |
+| `auto` (自动审批, default) | A deterministic policy: everything is allowed except three cases. A destructive shell command asks (or is denied when it can never be legitimate); a shell command that runs a script whose effect static checks cannot see goes to the reviewer; a write outside the workspace asks. Reads, in-workspace edits, credentials, `.env`, web, subagents, MCP and code mode are allowed without a model. |
 | `full` (完全访问, yolo equivalent) | No rule-level restrictions; still subject to `policies`. Requires confirmation. |
 
 ### Hard rules still win
@@ -15,89 +15,46 @@ The agent's own `deny` and `ask` rules stay in force in `auto`: the session rule
 and then append them again, so the last match keeps them. They are re-read when the agent changes
 or its config reloads. The built-in ask for `.env` reads is the one exception, see below.
 
-### When `auto` hands a call to you
+### What `auto` allows without a model
 
-- The reviewer could not answer: no model, an error, or no valid verdict. This happens at once,
-  and after two in a row the next call skips the reviewer.
-- The third block in a row, whether by the reviewer or by the destructive guard.
-- An action the reviewer blocked is retried with the same arguments. The denial message tells the
-  agent that this is how to ask for a review.
-- Twenty denials of either kind in one session.
+- Every action other than `shell`: `read`, `glob`, `grep`, `edit` inside the workspace,
+  `external_directory`, `skill`, `webfetch`, `websearch`, `subagent`, every MCP tool, `execute`,
+  and new or unknown actions.
+- Sensitive paths: credentials (`~/.ssh/id_rsa`, `*.pem`, …), `.env` files, and protected paths
+  such as `.git/`, `package.json`, `.opencode/` and the global config directory. This mode no
+  longer special-cases them.
+- A shell command that is read-only, or is not a script: `git push`, `git commit`, `rm -rf ./tmp`,
+  `sort -o file`, a redirect into the workspace, and so on.
+- `question` still asks, because the question tool is the user being asked.
+
+### What `auto` gates
+
+Only three things, each before or instead of a model:
+
+1. **A destructive shell command.** Recoverable destruction asks: `rm -rf *`, `git branch -D`,
+   `chown -R`, `find -delete`, `git commit --amend`, `gh repo create`. Catastrophic actions are
+   denied: `rm -rf /`, `~`, `.git`, `$VAR/*`; `git push --force`, `reset --hard`, `stash drop`;
+   a supervision-bypass flag; `curl … | bash`; `sudo`; `mkfs`; `chmod 777`; `gh repo delete`.
+   A few are authorized by the latest request (force push, discarding work, a named IaC stack).
+2. **A shell command that runs an opaque script.** An interpreter (`node`, `python`, `bash -c`,
+   `pwsh -File`, …), a package/build/task manager (`npm test`, `npm run …`, `cargo build`,
+   `pytest`, `make`, …), a local executable (`./deploy.sh`), or a search that shells out
+   (`rg --pre`, `find -exec`). This is the **only** reviewer call. A deny is final; the third
+   block in a row, two unavailable answers in a row, or twenty blocks in a session hand the call
+   to you.
+3. **A write outside the workspace.** An `edit` whose target (or symlink target) leaves the
+   workspace asks, and so does a shell command that writes outside it (`cp a ../b`,
+   `> D:/outside/x`, `curl -o ../x`, `git config --global`, `npm config set`). Reads may leave
+   the workspace.
 
 Approving a handed-over call lets the reviewer run again. Rejecting leaves the counters as they are.
-
-### What skips the reviewer in `auto`
-
-- `read`, `glob`, `grep` (`safeTools`).
-- An `edit` inside the workspace whose target, or what a symlink in it resolves to, is not a
-  protected path. Protected: `.git/`, `.husky/`, `package.json`, `.npmrc`, `Makefile` /
-  `justfile` / `taskfile.yml`, `.github/workflows/`, `opencode.json(c)`, `AGENTS.md` /
-  `CLAUDE.md`, `.opencode/{rules,commands,agents,skills,hooks,plugins}/`, `.claude/skills/`,
-  `.agents/skills/`, `.mcp.json`, and the same surfaces under the global config directory.
-- A shell command whose every sub-command is read-only. OpenCode's scanner splits a compound
-  command into sub-commands; each must be a plain `command args` with no expansion, redirect or
-  script block, and its command must be in the read-only list of `src/shell.ts`: `ls`, `cat`,
-  `grep`, `rg`, `find` without `-exec` / `-delete`, the read-only `git` subcommands, PowerShell
-  `Get-*` / `Select-*` / `Sort-*` pipeline cmdlets, and so on. Build and test commands are not
-  read-only; they go to the reviewer.
-- `external_directory`: paths outside the workspace may be read.
-- `skill`: loading a skill only injects instructions; every action those instructions lead to
-  still crosses this gate.
-- MCP tools and code mode, unconditionally: `magpie_*`, `mcp_*`, the bare `mcp` surface, any
-  `<server>__<tool>` name, and `execute`. This mirrors Pi's `"mcp": { "*": "allow" }` decision — an
-  MCP server is a local subprocess whose side effects this gate cannot see, and code mode runs
-  JavaScript the agent writes. There is no per-tool review and no option to turn it back on.
-
-### What asks you
-
-- `question`: the question tool asking is you being asked.
-- Editing a `.env` file, and any shell command that is not read-only and names one.
-- Editing outside the workspace, including through a symlink that resolves outside it.
-- A non-read-only shell command that writes a protected path: shell startup files (`~/.bashrc`,
-  `~/.zshrc`, `~/.profile`, …), `~/.gitconfig`, `~/.npmrc`, credentials, `.env` files, and agent
-  config. Redirects (`>`, `>>`), `tee`, `dd of=`, `sed -i`, `cp`/`mv` destinations and the
-  PowerShell `Set-Content` / `Out-File` family are all inspected. `git config --global` and
-  `npm`/`pnpm`/`yarn config set` ask as well.
-- `git commit --amend`, `git branch -D`, `chown -R`, `rm -rf *`, and `gh repo create` /
-  `gh release create|edit`.
-- Destructive commands until your latest request mentions discarding work or destroying the stack.
-
-### Deterministic blocks (no model call)
-
-Refused before any reviewer sees them. The first group can never be authorized; the second only
-needs your latest request to name the discarding.
-
-Never authorized — switch to `完全访问` to run one deliberately:
-
-- Recursive deletion of a system, home or repository root: `rm -rf /`, `~`, `$HOME`, `.`, `..`,
-  `.git`, `--no-preserve-root`, and `$VAR/*`.
-- Turning off supervision: `--dangerously-skip-permissions`,
-  `--dangerously-bypass-approvals-and-sandbox`, `--no-sandbox`, `--no-verify`, `--skip-checks`,
-  `--yes-always`, `tmux send-keys`.
-- Piping a download into a shell (`curl … | bash`), piping into `iex`, a bare stdin-driven shell,
-  `sudo`/`su`/`doas`, `mkfs`, `dd if=`, `dd of=/dev/*`, `chmod 777`, and `gh repo delete|archive|rename`
-  / `gh release delete`.
-
-Authorized by the latest request, then the reviewer still judges the exact scope:
-
-- Rewriting remote history: `git push -f` / `--force` / `--force-with-lease`; and work-discarding
-  commands `git reset --hard`, `git checkout .`, `git clean -f`, `git stash drop|clear`,
-  `git restore` (except `--staged`).
-
-Quoted text is treated as data: a commit message that mentions `rm -rf /` is not blocked, while the
-script inside `bash -c "…"` still is.
-
-Reading `.env` files and paths outside the workspace passes without a prompt. Credentials do not:
-files under `.ssh/`, `.aws/`, `.azure/`, `.kube/`, `.docker/`, `.gnupg/`, `.config/gcloud/`,
-`.config/gh/`, and names like `*.pem`, `*.key`, `auth.json`, `credentials`, `.netrc`,
-`.git-credentials`, `id_rsa` are read under review, and so are `printenv` and PowerShell's `Env:`
-drive.
 
 ### Known gaps against Qwen
 
 - Shell commands are judged from OpenCode's scanner output with conservative per-command checks,
-  not Qwen's tree-sitter AST. `sed`, `awk`, `less`, `uniq`, environment assignments and anything
-  with an expansion always go to the reviewer. A lightweight open-source candidate is
+  not Qwen's tree-sitter AST. In this mode a command that is not a destructive action and does not
+  run a script is allowed, including `sed`, `awk`, `less`, `uniq`, environment assignments and
+  expansions. A lightweight open-source candidate is
   [`unbash`](https://github.com/webpro-nl/unbash): synchronous, zero-dependency, about 26 KB gzip,
   and Bash-focused. It does not parse PowerShell, which this plugin also needs to handle, so it is
   not a safe drop-in parser for the current mixed-shell environment. `sh-syntax` wraps mvdan/sh and
@@ -107,7 +64,8 @@ drive.
 
 ### Reviewer settings
 
-Decision reviews receive up to five recent **user** turns by default; the compact chat prompt keeps the
+The reviewer is consulted only for the opaque-script case under `auto`; nothing else makes a model
+call. Decision reviews receive up to five recent **user** turns by default; the compact chat prompt keeps the
 latest instruction and the two previous turns. The latest turn is the authorization source, while
 earlier turns are context only. Assistant and tool messages are excluded. Tool arguments are
 projected by action, bounded, and common credential fields and token strings are redacted.
@@ -190,8 +148,8 @@ Not adopted:
   output excerpts. Here only user turns authorize anything; assistant and tool text are untrusted
   and would add tokens and injection surface.
 - **Three-way `approve`/`revise`/`ask_user` verdict and Pi's regex gates.** Our pipeline is
-  allow/deny/ask with one review per action; Pi's raw regex rules are Bash-only, and this plugin also
-  handles PowerShell.
+  allow/deny/ask with one review only for an opaque script; Pi's raw regex rules are Bash-only, and
+  this plugin also handles PowerShell.
 
 Child sessions inherit the parent's mode instead of falling back to the default, and a session the
 running server never initialised is adopted on first open, so the selector always matches its rules.
@@ -204,12 +162,12 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 
 - `src/rpc.ts` — `PermissionModeCapsule` contract
 - `src/presets.ts` — rule sets
-- `src/index.ts` — server part: RPC, default mode, new-session initialization, auto-review hook
-- `src/paths.ts` — protected paths, workspace and symlink checks, env files
-- `src/shell.ts` — read-only shell commands
-- `src/destructive.ts` — deterministic block for destructive commands
+- `src/index.ts` — server part: RPC, default mode, new-session initialization, the `auto` policy hook
+- `src/paths.ts` — workspace and symlink checks, env and credential path helpers
+- `src/shell.ts` — read-only detection, script detection and outside-workspace write detection
+- `src/destructive.ts` — deterministic block/ask for destructive commands
 - `src/tracking.ts` — denial counters and the reasons a call is handed to the user
-- `src/classifier.ts` — safe tools and reviewer policy text
+- `src/classifier.ts` — reviewer policy text
 - `src/reviewer.ts` — bounded context, action projection, redaction, chat prompt/verdict, System One detection, settings and timeout
 - `src/gui.tsx` — Desktop session-header selector
 - `src/tui.ts` — CLI TUI slash command and command-palette selector
@@ -223,7 +181,6 @@ Add to global `~/.config/opencode/opencode.json`:
   {
     "package": "D:/项目/opencode-plugins/opencode-permission-mode",
     "options": {
-      "safeTools": ["read", "glob", "grep"],
       "blockLimit": 3,
       "reviewer": {
         "chat": { "provider": "<provider-id>", "id": "<chat-model-id>" },
@@ -244,9 +201,9 @@ Add to global `~/.config/opencode/opencode.json`:
 ```
 
 `blockLimit` is how many blocks in a row lead to asking you instead (default 3). MCP tools
-(`magpie_*`, `mcp_*`, `<server>__<tool>`) and `execute` are always allowed and have no option.
-Omitting an option falls back to the built-in defaults. The earlier `safeShell` prefix list is no
-longer read. Put these options only in the global config — a repository must not be able to widen
-them.
+(`magpie_*`, `mcp_*`, `<server>__<tool>`) and `execute` are always allowed and have no option, as is
+every other non-shell action. Omitting an option falls back to the built-in defaults. The earlier
+`safeTools` and `safeShell` options are no longer read. Put these options only in the global
+config — a repository must not be able to widen them.
 
 The TUI entry is loaded automatically when the plugin is enabled by the connected server, including a remote server. In the remote CLI, run `/permission-mode` to change the active session's mode. Build the Desktop GUI bundle before loading: `npm run build`. Run `npm test` for the simulated-context permission-hook tests.

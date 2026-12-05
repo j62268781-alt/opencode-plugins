@@ -1,10 +1,10 @@
 import { Plugin } from "@opencode/plugin"
 import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js"
 import { rulesFor } from "./presets.js"
-import { CHAT_REVIEW_POLICY, isCodeModeTool, isMcpTool, REVIEW_POLICY, SAFE_TOOLS } from "./classifier.js"
+import { CHAT_REVIEW_POLICY, REVIEW_POLICY } from "./classifier.js"
 import { destructiveGuard } from "./destructive.js"
-import { insideWorkspace, isCredentialPath, isEnvFile, isProtectedWrite, resolve } from "./paths.js"
-import { isReadOnlyCommand, mentionsEnvFile, writesProtectedPath } from "./shell.js"
+import { insideWorkspace, resolve } from "./paths.js"
+import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace } from "./shell.js"
 import {
   DENIAL_GUIDANCE,
   consumePendingRetry,
@@ -43,12 +43,6 @@ const BLOCK_LIMIT = 3
 const MODE_KEY = "permission/default-mode"
 const META_KEY = "capsule.permissionMode"
 
-function stringList(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const items = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-  return items.length > 0 ? items : undefined
-}
-
 function safe(value: unknown): string {
   try {
     return JSON.stringify(value) ?? "null"
@@ -67,7 +61,6 @@ export default Plugin.define({
   id: "permission-mode",
   async setup(ctx) {
     // User-owned options only. Workspace config must never be able to widen these lists.
-    const safeTools = new Set(stringList(ctx.options.safeTools) ?? [...SAFE_TOOLS])
     const maxBlock = Math.min(10, Math.max(1, Math.trunc(Number(ctx.options.blockLimit)) || BLOCK_LIMIT))
     const reviewConfig = reviewerSettings(ctx.options)
 
@@ -187,81 +180,71 @@ export default Plugin.define({
       // An explicit native ask rule is never widened by this mode.
       if (event.effect === "ask") return
 
-      // Fast paths: no model call, no prompt.
-      // MCP tools and code mode are opened wholesale, equivalent to Pi's
-      // `"mcp": { "*": "allow" }`: an MCP server is a local subprocess whose side
-      // effects this gate cannot see, and code mode is JavaScript the agent runs
-      // as the user. There is no per-tool review and no option to turn it back on.
-      if (isCodeModeTool(event.action) || isMcpTool(event.action)) {
-        allow(fingerprint)
-        return
-      }
-      if (safeTools.has(event.action) && !resources.some(isCredentialPath)) {
-        allow(fingerprint)
-        return
-      }
-      // Reads may leave the workspace; the `edit` check below still asks for writes there.
-      if (event.action === "external_directory") {
-        allow(fingerprint)
-        return
-      }
-      // Loading a skill only injects instructions; the actions they lead to still cross this gate.
-      if (event.action === "skill") {
-        allow(fingerprint)
-        return
-      }
-      if (event.action === "edit") {
-        const targets = resources.map((resource) => resolve(root, resource)).filter((target): target is string => target !== undefined)
+      // ── Deterministic policy ──────────────────────────────────────────────
+      // Only three things are gated. Everything else is allowed without a model:
+      //   1. a write outside the workspace asks;
+      //   2. a destructive shell command asks, or is denied when it can never be
+      //      legitimate;
+      //   3. a shell command that runs a script whose effect cannot be seen
+      //      statically is the one case the reviewer handles.
+
+      // Outside the workspace: reads pass, writes ask. `write`/`patch` are the V1 names
+      // for the same surface and are checked the same way.
+      if (event.action === "edit" || event.action === "write" || event.action === "patch") {
+        const targets = resources
+          .map((resource) => resolve(root, resource))
+          .filter((target): target is string => target !== undefined)
         if (targets.some((target) => !insideWorkspace(root, target))) {
-          ask("Edit targets are outside the workspace")
+          ask("Writing outside the workspace needs your approval")
           return
         }
-        if (targets.some(isEnvFile)) {
-          ask("Editing an .env file needs your approval")
-          return
-        }
-        if (targets.length > 0 && !targets.some(isProtectedWrite)) {
-          allow(fingerprint)
-          return
-        }
-        // Protected surfaces inside the workspace still go to the reviewer.
+        allow(fingerprint)
+        return
       }
-      if (event.action === "shell") {
-        // OpenCode's scanner splits a compound command; every part must be read-only.
-        if (resources.length > 0 && resources.every(isReadOnlyCommand)) {
-          allow(fingerprint)
-          return
-        }
-        const guard = destructiveGuard(resources, (await getReviewContext()).latest)
-        // Rewriting a commit is a manual decision, not a block.
-        if (guard?.effect === "ask") {
-          ask(guard.message)
-          return
-        }
-        if (guard) {
-          const blocked = recordBlock(state(), fingerprint)
-          const reason = shouldFallback(blocked)
-          if (reason) {
-            handOver(reason, blocked, fingerprint, guard.message.split("\n")[0])
-            return
-          }
-          denial.set(sessionID, blocked)
-          event.effect = "deny"
-          event.message = guard.message
-          return
-        }
-        // A non-read-only command that writes a protected path (shell startup files, credentials,
-        // env files, agent config) is a deterministic checkpoint, not a model judgement.
-        const protectedWrite = resources.map((resource) => writesProtectedPath(root, resource)).find(Boolean)
-        if (protectedWrite) {
-          ask(`Writing to a protected path needs your approval: ${protectedWrite}`)
-          return
-        }
-        if (resources.some(mentionsEnvFile)) {
-          ask("A command that is not read-only names an .env file; writing env files needs your approval")
-          return
-        }
+
+      // Every action other than shell is allowed without a model. `bash` is the V1 name
+      // for the shell surface and is gated the same way.
+      if (event.action !== "shell" && event.action !== "bash") {
+        allow(fingerprint)
+        return
       }
+
+      // Shell: read-only commands pass, destruction is handed to you, and an
+      // opaque script goes to the reviewer below.
+      if (resources.length > 0 && resources.every(isReadOnlyCommand)) {
+        allow(fingerprint)
+        return
+      }
+      const guard = destructiveGuard(resources, (await getReviewContext()).latest)
+      if (guard?.effect === "ask") {
+        ask(guard.message)
+        return
+      }
+      if (guard) {
+        const blocked = recordBlock(state(), fingerprint)
+        const reason = shouldFallback(blocked)
+        if (reason) {
+          handOver(reason, blocked, fingerprint, guard.message.split("\n")[0])
+          return
+        }
+        denial.set(sessionID, blocked)
+        event.effect = "deny"
+        event.message = guard.message
+        return
+      }
+      // A shell command that writes outside the workspace is a boundary write.
+      const outsideWrite = resources.map((resource) => writesOutsideWorkspace(root, resource)).find(Boolean)
+      if (outsideWrite) {
+        ask(`Writing outside the workspace needs your approval: ${outsideWrite}`)
+        return
+      }
+      // A plain non-read-only command is allowed; only running a script is unclear enough
+      // to ask a model.
+      if (!resources.some((resource) => runsUnknownScript(resource))) {
+        allow(fingerprint)
+        return
+      }
+
       // Denial tracking may already have handed this exact call to the user.
       const armed = shouldFallback(state(), fingerprint, maxBlock)
       if (armed) {
@@ -269,9 +252,10 @@ export default Plugin.define({
         return
       }
 
-      // Everything else goes to one model reviewer. A chat model is the default:
-      // one bounded prompt in, one ALLOW/DENY out. A configured System One model
-      // replaces it when present. There is no second review pass.
+      // The only reviewer call: a shell command that runs a script whose effect
+      // static checks cannot see. A chat model is the default: one bounded prompt
+      // in, one ALLOW/DENY out. A configured System One model replaces it. There is
+      // no second review pass.
       let sessionModel: ReviewModel | undefined = session?.model
       if (!sessionModel) {
         const fallback = await ctx.model.default().catch(() => undefined)
