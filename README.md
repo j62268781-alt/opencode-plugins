@@ -6,7 +6,7 @@
 
 | 插件 | 用途 | 状态 |
 |---|---|---|
-| [`opencode-permission-mode`](./opencode-permission-mode/) | 在 OpenCode Desktop 会话标题栏切换“自动审批”和“完全访问”；自动审批包含确定性快路径、风险审核和会话级拒绝保护。 | 维护中；28 项模拟 hook 测试通过。真实 Desktop 权限弹窗与模型调用仍需集成验证。 |
+| [`opencode-permission-mode`](./opencode-permission-mode/) | 在 OpenCode Desktop 标题栏和 CLI TUI 命令面板切换“自动审批”和“完全访问”；自动审批包含确定性快路径、风险审核和会话级拒绝保护。 | 维护中；28 项模拟 hook 测试通过。真实 Desktop 权限弹窗、TUI 交互与模型调用仍需集成验证。 |
 
 ## 安装
 
@@ -24,6 +24,8 @@
 ```
 
 将路径替换为本机克隆目录。插件的全局选项、行为说明和已知限制见该插件自己的 README。
+
+CLI TUI 可通过 `/permission-mode` 或命令面板的“权限 → 切换权限模式”操作。连接远端 OpenCode server 时，插件需在远端 server 的 `opencode.json` 中启用；CLI 会从连接的 server 获取插件列表。
 
 ## 开发与验证
 

@@ -1,6 +1,6 @@
 # opencode-permission-mode
 
-Session-scoped permission presets with a single selector in the session header (`Slot at "session.header"`).
+Session-scoped permission presets with a Desktop session-header selector and a CLI TUI command.
 
 ## Modes
 
@@ -94,6 +94,8 @@ in the global plugin options:
 Child sessions inherit the parent's mode instead of falling back to the default, and a session the
 running server never initialised is adopted on first open, so the selector always matches its rules.
 
+In the CLI TUI, run `/permission-mode` or choose **Permissions → 切换权限模式** from the command palette. Enabling `full` still requires confirmation.
+
 These are rule-level presets, not an OS sandbox. Shell commands run with the host user's authority, so a command can bypass the `webfetch` / `external_directory` rules. True process confinement needs a separate sandbox backend.
 
 ## Files
@@ -107,7 +109,8 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 - `src/tracking.ts` — denial counters and the reasons a call is handed to the user
 - `src/classifier.ts` — safe tools and reviewer policy text
 - `src/reviewer.ts` — bounded context, action projection, redaction, model settings and timeout
-- `src/gui.tsx` — session-header selector
+- `src/gui.tsx` — Desktop session-header selector
+- `src/tui.ts` — CLI TUI slash command and command-palette selector
 
 ## Config
 
@@ -131,4 +134,4 @@ Add to global `~/.config/opencode/opencode.json`:
 option falls back to the built-in defaults. The earlier `safeShell` prefix list is no longer read.
 Put these options only in the global config — a repository must not be able to widen them.
 
-Build the GUI bundle before loading: `npm run build`. Run `npm test` for the simulated-context permission-hook tests.
+The TUI entry is loaded automatically when the plugin is enabled by the connected server, including a remote server. In the remote CLI, run `/permission-mode` to change the active session's mode. Build the Desktop GUI bundle before loading: `npm run build`. Run `npm test` for the simulated-context permission-hook tests.
