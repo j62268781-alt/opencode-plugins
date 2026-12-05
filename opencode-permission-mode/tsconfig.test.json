@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist-test"
+  },
+  "include": [
+    "src/index.ts",
+    "src/rpc.ts",
+    "src/presets.ts",
+    "src/classifier.ts",
+    "src/paths.ts",
+    "src/shell.ts",
+    "src/destructive.ts",
+    "src/tracking.ts"
+  ]
+}

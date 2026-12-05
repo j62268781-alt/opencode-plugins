@@ -1,0 +1,83 @@
+/* Session-header chip: quiet like the context chip, not a bordered button. */
+.permission-mode {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  --permission-hover: var(--v2-overlay-simple-overlay-hover, rgba(128, 128, 128, 0.12));
+}
+
+.permission-mode-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 440;
+  line-height: 1;
+  opacity: 0.72;
+  cursor: pointer;
+}
+
+.permission-mode-trigger:hover {
+  background: var(--permission-hover);
+  opacity: 1;
+}
+
+/* Matches OpenCode's menu-v2 flyout used by the model / thinking-strength picker. */
+.permission-mode-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 60;
+  min-width: 160px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--v2-background-bg-layer-01, canvas);
+  box-shadow: var(--v2-elevation-floating, 0 8px 24px rgba(0, 0, 0, 0.12));
+  color: var(--v2-text-text-base, inherit);
+}
+
+.permission-mode-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  padding-inline-end: 6px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 440;
+  line-height: var(--line-height-compact, 1.3);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.permission-mode-item:hover {
+  background: var(--permission-hover);
+}
+
+.permission-mode-item-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.permission-mode-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  flex: none;
+  color: var(--v2-icon-icon-base, inherit);
+}
+
+.permission-mode-indicator svg {
+  width: 16px;
+  height: 16px;
+}
