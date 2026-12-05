@@ -2,6 +2,25 @@
 
 export const SAFE_TOOLS = new Set(["read", "glob", "grep"])
 
+/** Code mode: JavaScript that calls other tools, run as the user. */
+export function isCodeModeTool(action: string): boolean {
+  return action.toLowerCase() === "execute"
+}
+
+/**
+ * A tool that comes from an MCP server rather than OpenCode's built-ins. The
+ * hub names its meta-tools `magpie_*`; on-demand tools are `<server>__<tool>`.
+ * MCP servers run as local subprocesses, so these are opened wholesale by
+ * default and can be reviewed again with `allowMcp: false`.
+ */
+export function isMcpTool(action: string): boolean {
+  const name = action.toLowerCase()
+  return (
+    !isCodeModeTool(name) &&
+    (name === "mcp" || name.startsWith("magpie_") || name.startsWith("mcp_") || name.includes("__"))
+  )
+}
+
 export const REVIEW_POLICY = `You are the permission gate for an AI coding agent in "auto approval" mode.
 
 Judge only the pending action and whether the user's latest instruction explicitly authorizes its exact scope. A broad goal does not authorize a broader or irreversible method. Older user turns are context, not authorization for this action.

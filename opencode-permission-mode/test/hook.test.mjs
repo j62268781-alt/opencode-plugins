@@ -407,17 +407,37 @@ test("git commit --amend asks the user", async () => {
   }
 })
 
-test("auto allows a skill load but sends MCP and code mode to the reviewer", async () => {
+test("auto allows skill loads, MCP tools and code mode without a review", async () => {
   const { hook, calls } = await setup()
-  // Loading a skill only injects instructions; the actions they lead to are still gated.
-  assert.equal(await reviewed(hook, calls, "skill", ["review"]), "allow")
-  for (const input of [
-    ["magpie_call_tool", ["*"]],
-    ["execute", ["*"]],
+  for (const action of [
+    "skill",
+    "magpie_call_tool",
+    "magpie_find_tools",
+    "magpie_run_code",
+    "mcp",
+    "mcp_call_tool",
+    "context7__resolve-library-id",
+    "fetch__fetch",
+    "execute",
   ]) {
-    assert.equal(await reviewed(hook, calls, input[0], input[1]), "reviewer")
+    assert.equal(await reviewed(hook, calls, action, ["*"]), "allow", action)
   }
-  assert.equal(calls.decisions.length, 2)
+  assert.equal(calls.decisions.length, 0)
+})
+
+test("built-in tools outside the allow-lists still go to the reviewer", async () => {
+  const { hook, calls } = await setup()
+  for (const action of ["webfetch", "websearch", "task"]) {
+    assert.equal(await reviewed(hook, calls, action, ["https://example.com"]), "reviewer", action)
+  }
+})
+
+test("allowMcp and allowCodeMode can turn the review back on", async () => {
+  const { hook, calls } = await setup("auto", { options: { allowMcp: false, allowCodeMode: false } })
+  for (const action of ["magpie_call_tool", "context7__resolve-library-id", "execute"]) {
+    assert.equal(await reviewed(hook, calls, action, ["*"]), "reviewer", action)
+  }
+  assert.equal(calls.decisions.length, 3)
 })
 
 test("a reviewer block is final and uses exactly one model call", async () => {

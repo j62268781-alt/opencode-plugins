@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js"
 import { rulesFor } from "./presets.js"
-import { CHAT_REVIEW_POLICY, REVIEW_POLICY, SAFE_TOOLS } from "./classifier.js"
+import { CHAT_REVIEW_POLICY, isCodeModeTool, isMcpTool, REVIEW_POLICY, SAFE_TOOLS } from "./classifier.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isCredentialPath, isEnvFile, isProtectedWrite, resolve } from "./paths.js"
 import { isReadOnlyCommand, mentionsEnvFile, writesProtectedPath } from "./shell.js"
@@ -68,6 +68,11 @@ export default Plugin.define({
   async setup(ctx) {
     // User-owned options only. Workspace config must never be able to widen these lists.
     const safeTools = new Set(stringList(ctx.options.safeTools) ?? [...SAFE_TOOLS])
+    // MCP tools and code mode run as the user. They are opened by default; set
+    // allowMcp / allowCodeMode to false to send them back to the reviewer.
+    const allowMcp = ctx.options.allowMcp !== false
+    const allowCodeMode = ctx.options.allowCodeMode !== false
+    const mcpTools = new Set(stringList(ctx.options.mcpTools) ?? [])
     const maxBlock = Math.min(10, Math.max(1, Math.trunc(Number(ctx.options.blockLimit)) || BLOCK_LIMIT))
     const reviewConfig = reviewerSettings(ctx.options)
 
@@ -188,6 +193,16 @@ export default Plugin.define({
       if (event.effect === "ask") return
 
       // Fast paths: no model call, no prompt.
+      // MCP tools and code mode are opened wholesale: an MCP server is a local subprocess
+      // whose side effects this gate cannot see, and code mode is JavaScript the agent runs
+      // as the user. This mirrors Pi's `"mcp": { "*": "allow" }` decision.
+      if (
+        (allowCodeMode && isCodeModeTool(event.action)) ||
+        (allowMcp && (isMcpTool(event.action) || mcpTools.has(event.action)))
+      ) {
+        allow(fingerprint)
+        return
+      }
       if (safeTools.has(event.action) && !resources.some(isCredentialPath)) {
         allow(fingerprint)
         return
