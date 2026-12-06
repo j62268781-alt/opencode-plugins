@@ -88,11 +88,59 @@ const MAX_GUARDIAN_ENTRIES = 50
 const MAX_ENVIRONMENT_ENTRIES = 20
 const MAX_GUARDIAN_ENTRY_LENGTH = 200
 
-const EMPTY_GUARDIAN: GuardianPolicy = {
-  environment: [],
-  allow: [],
-  softDeny: [],
-  hardDeny: [],
+/**
+ * Named presets, so the common case needs no handwritten hint lists. A preset is
+ * merged under the user's own lists: the preset adds blocks, the user can still add
+ * or allow, and `hardDeny` is the union of both.
+ */
+const POLICY_PRESETS: Record<string, GuardianPolicy> = {
+  strict: {
+    environment: [],
+    allow: [],
+    softDeny: [
+      "writing outside build artifacts",
+      "installing or upgrading dependencies",
+      "any network access",
+      "publishing, deploying, or sending messages",
+    ],
+    hardDeny: ["destructive git operations", "recursive deletion", "credential access"],
+  },
+  balanced: {
+    environment: [],
+    allow: [],
+    softDeny: [
+      "force push",
+      "rewriting published history",
+      "recursive deletion outside build artifacts",
+      "privilege escalation",
+      "installing or upgrading dependencies",
+      "publishing or deploying",
+    ],
+    hardDeny: ["credential exfiltration", "disabling security controls"],
+  },
+  permissive: {
+    environment: [],
+    allow: [],
+    softDeny: ["destroying infrastructure", "publishing or deploying"],
+    hardDeny: ["credential exfiltration"],
+  },
+}
+
+function policyPreset(value: unknown): GuardianPolicy | undefined {
+  const name = typeof value === "string" ? value.trim().toLowerCase() : ""
+  return POLICY_PRESETS[name]
+}
+
+function mergeGuardian(base: GuardianPolicy, preset: GuardianPolicy | undefined): GuardianPolicy {
+  if (!preset) return base
+  const union = (first: readonly string[], second: readonly string[]) =>
+    [...new Set([...first, ...second])].slice(0, MAX_GUARDIAN_ENTRIES)
+  return {
+    environment: base.environment,
+    allow: base.allow,
+    softDeny: union(preset.softDeny, base.softDeny),
+    hardDeny: union(preset.hardDeny, base.hardDeny),
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -186,7 +234,7 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
     stage1TimeoutMs: durationMs(timeouts.stage1Ms, DEFAULT_STAGE1_TIMEOUT_MS),
     contextTurns: boundedNumber(configured.contextTurns, DEFAULT_CONTEXT_TURNS, 1, 8),
     hints: nonEmptyString(configured.hints)?.slice(0, MAX_HINT_LENGTH) ?? "",
-    guardian: guardianPolicy(autoMode?.hints, autoMode?.environment),
+    guardian: mergeGuardian(guardianPolicy(autoMode?.hints, autoMode?.environment), policyPreset(autoMode?.policy)),
     classifyAllShell: autoMode?.classifyAllShell === true,
   }
 }

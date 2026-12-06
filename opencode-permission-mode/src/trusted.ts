@@ -64,6 +64,14 @@ export function trustedCommands(options: unknown): readonly (readonly string[])[
   return entries
 }
 
+/**
+ * One approved command as a memory entry: the whole command, so only that exact
+ * command is remembered. A bare interpreter would trust everything and is dropped.
+ */
+export function memoryEntry(command: string): string[] | undefined {
+  return entryWords(command)
+}
+
 /** True when a shell resource begins with one of the trusted commands. */
 export function isTrustedCommand(
   command: string,

@@ -192,3 +192,19 @@ test("a gateway decision model is detected, and an explicit type wins", () => {
   assert.equal(settings.stage1.type, "decision")
   assert.equal(settings.stage1.reasoningEffort, "high")
 })
+
+test("a policy preset adds blocks under the user's own lists", () => {
+  const strict = reviewerSettings({ autoMode: { policy: "strict", hints: { allow: ["run the tests"] } } })
+  assert.ok(strict.guardian.softDeny.includes("writing outside build artifacts"))
+  assert.deepEqual(strict.guardian.allow, ["run the tests"])
+  assert.ok(strict.guardian.hardDeny.includes("destructive git operations"))
+
+  const permissive = reviewerSettings({ autoMode: { policy: "permissive" } })
+  assert.ok(!permissive.guardian.softDeny.includes("writing outside build artifacts"))
+  assert.ok(permissive.guardian.softDeny.includes("destroying infrastructure"))
+
+  // An unknown name changes nothing.
+  assert.equal(reviewerSettings({ autoMode: { policy: "nonsense" } }).guardian.softDeny.length, 0)
+  // No preset unless asked.
+  assert.equal(reviewerSettings({ autoMode: { hints: { allow: ["x"] } } }).guardian.softDeny.length, 0)
+})

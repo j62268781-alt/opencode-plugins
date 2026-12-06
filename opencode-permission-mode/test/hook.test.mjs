@@ -1123,3 +1123,24 @@ test("a trusted command skips the reviewer but never a guard", async () => {
   })
   assert.equal(await reviewed(strict.hook, strict.calls, "shell", ["node app.js"]), "reviewer")
 })
+
+test("a command approved with always is remembered for the session", async () => {
+  const { hook, calls, push } = await setup("auto", { noModel: true })
+  const first = await outcome(hook, "shell", ["node app.js"])
+  assert.equal(first.effect, "ask")
+  push({ type: "permission.replied", data: { sessionID: SESSION, reply: "always" } })
+  await settle()
+  assert.equal(await reviewed(hook, calls, "shell", ["node app.js"]), "allow")
+  // Only that exact command is remembered.
+  assert.equal((await outcome(hook, "shell", ["node other.js"])).effect, "ask")
+})
+
+test("a once reply remembers nothing", async () => {
+  const { hook, push } = await setup("auto", { noModel: true })
+  const first = await outcome(hook, "shell", ["node app.js"])
+  assert.equal(first.effect, "ask")
+  push({ type: "permission.replied", data: { sessionID: SESSION, reply: "once" } })
+  await settle()
+  const second = await outcome(hook, "shell", ["node app.js"])
+  assert.equal(second.effect, "ask")
+})

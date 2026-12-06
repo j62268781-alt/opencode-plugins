@@ -3,7 +3,7 @@ import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js
 import { rulesFor } from "./presets.js"
 import { CHAT_REVIEW_POLICY, REVIEW_POLICY, STAGE1_SUFFIX, STAGE2_SUFFIX } from "./prompts.js"
 import { hasSpecificAllow } from "./allow.js"
-import { isTrustedCommand, trustedCommands } from "./trusted.js"
+import { isTrustedCommand, memoryEntry, trustedCommands } from "./trusted.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isProtectedWrite, resolve } from "./paths.js"
 import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace, writesProtectedPath } from "./shell.js"
@@ -77,6 +77,10 @@ export default Plugin.define({
     const modes = new Map<string, PermissionMode>()
     const denial = new Map<string, DenialState>()
     const reviewBackends = new Map<string, ReviewRoute>()
+    /** Commands approved with "always" in this session, as prefixes. */
+    const approved = new Map<string, string[][]>()
+    /** The resources of the last call handed to the user, awaiting their reply. */
+    const pendingAsk = new Map<string, readonly string[]>()
 
     let emit:
       | ((name: "changed", data: { sessionID: string; mode: PermissionMode }) => Promise<void>)
@@ -101,10 +105,12 @@ export default Plugin.define({
       await emit?.("changed", { sessionID, mode })
     }
 
-    /** Switching modes invalidates the denial history. */
+    /** Switching modes invalidates the denial history and remembered approvals. */
     const apply = async (sessionID: string, mode: PermissionMode) => {
       await writeRules(sessionID, mode)
       denial.delete(sessionID)
+      approved.delete(sessionID)
+      pendingAsk.delete(sessionID)
     }
 
     /** Mode recorded on the session, or undefined while it carries none. */
@@ -161,6 +167,8 @@ export default Plugin.define({
       const ask = (message: string) => {
         event.effect = "ask"
         event.message = message
+        // Remember what was asked so an "always" reply can approve this exact command.
+        pendingAsk.set(sessionID, resources)
       }
       const state = () => denial.get(sessionID) ?? initialState()
       const allow = (fingerprint: string) => {
@@ -269,8 +277,12 @@ export default Plugin.define({
         if (
           !reviewConfig.classifyAllShell &&
           !protectedShell &&
+          !reviewDestructive &&
           resources.length > 0 &&
-          resources.every((resource) => isTrustedCommand(resource, trusted))
+          resources.every((resource) =>
+            isTrustedCommand(resource, trusted) ||
+            isTrustedCommand(resource, approved.get(sessionID) ?? []),
+          )
         ) {
           trace("allow: trusted command", { resources })
           allow(fingerprint)
@@ -541,9 +553,27 @@ export default Plugin.define({
           signal: controller.signal,
         })) {
           if (event.type === "permission.replied") {
+            const repliedSession = event.data.sessionID
+            const asked = pendingAsk.get(repliedSession)
+            pendingAsk.delete(repliedSession)
+            // "always" remembers this exact command for the rest of the session.
+            if (event.data.reply === "always" && asked && asked.length > 0) {
+              const entries = asked.map((resource) => memoryEntry(resource))
+              const known = entries.filter((entry): entry is string[] => entry !== undefined)
+              if (known.length === entries.length) {
+                const list = approved.get(repliedSession) ?? []
+                for (const entry of known) {
+                  if (!list.some((existing) => existing.join(" ") === entry.join(" "))) list.push(entry)
+                }
+                approved.set(repliedSession, list.slice(-50))
+                trace("approved for this session", { commands: known.map((entry) => entry.join(" ")) })
+              }
+            }
             // A rejection deliberately leaves the counters as they are.
-            const current = denial.get(event.data.sessionID)
-            if (event.data.reply !== "reject" && current) denial.set(event.data.sessionID, recordFallbackApprove(current))
+            const current = denial.get(repliedSession)
+            if (event.data.reply !== "reject" && current) {
+              denial.set(repliedSession, recordFallbackApprove(current))
+            }
           } else if (event.type === "agent.updated") {
             // Agent rules come from config, which reloads live.
             for (const [sessionID, mode] of [...modes]) await writeRules(sessionID, mode).catch(() => {})

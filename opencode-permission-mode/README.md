@@ -136,6 +136,9 @@ Configure the classifier in an `autoMode` block and the models in `reviewer`:
   A single-word entry that runs arbitrary code (`python`, `node`, `npm`, `rm`, `sudo`) is dropped, and
   the list is consulted only after destructive actions, protected writes and outside writes are
   decided — it can skip a review, never a guard.
+- `autoMode.policy` picks a preset (`strict`, `balanced`, `permissive`) for the reviewer's block
+  lists; your own `hints` are merged on top, so the usual config is one word. A command you approve
+  with **always** is remembered for the rest of the session and skips the reviewer when it repeats.
 - `autoMode.classifier.timeouts.{stage1Ms,stage2Ms}` set the two deadlines (10 s / 30 s). They are the
   only place a timeout is read from; numbers are milliseconds, and `"10s"` is accepted too.
 - `debug: true` writes the decision path (`evaluate`, the branch taken, the reviewer models, the
@@ -263,6 +266,7 @@ config — a repository must not be able to widen them.
 | `autoMode.hints.hardDeny` | string[] | `[]` | Always refused, even when the user asked. |
 | `autoMode.environment` | string[] | `[]` | Trusted destinations (hosts, registries, paths); anything else is a potential exfiltration target. |
 | `autoMode.trusted` | string[] | `[]` | Command prefixes that skip the reviewer, e.g. `"python scripts/build.py"` or `"npm test"`. A bare interpreter (`python`, `npm`, `rm`) is dropped, and destructive actions, protected writes and outside writes are still decided first. |
+| `autoMode.policy` | `strict \| balanced \| permissive` | — | A named preset for the reviewer's block lists, merged under your own hints. `strict` blocks writes, installs and network; `balanced` blocks force push, history rewrite, recursive deletion, privilege and installs; `permissive` blocks only infrastructure destruction and publishing. |
 | `autoMode.classifyAllShell` | boolean | `false` | Send every shell command to the reviewer, read-only ones included. |
 | `autoMode.classifier.timeouts.stage1Ms` | ms or `"10s"`, ≥ 100 | `10000` | Stage-1 deadline. |
 | `autoMode.classifier.timeouts.stage2Ms` | ms or `"30s"`, ≥ 100 | `30000` | Stage-2 deadline. |

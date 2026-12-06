@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { isTrustedCommand, trustedCommands } from "../dist-test/trusted.js"
+import { isTrustedCommand, memoryEntry, trustedCommands } from "../dist-test/trusted.js"
 
 test("trusted entries are command prefixes", () => {
   const trusted = trustedCommands({ autoMode: { trusted: ["python scripts/build.py", "npm test"] } })
@@ -22,4 +22,14 @@ test("script syntax and flags are not entries", () => {
     autoMode: { trusted: ["npm test; rm -rf /", "npm test && ls", "-rf", "node app.js", 42] },
   })
   assert.deepEqual(trusted, [["node", "app.js"]])
+})
+
+test("a remembered command is the whole command line", () => {
+  assert.deepEqual(memoryEntry("node app.js"), ["node", "app.js"])
+  assert.deepEqual(memoryEntry("npm test"), ["npm", "test"])
+  // A bare interpreter would remember everything it runs.
+  assert.equal(memoryEntry("python"), undefined)
+  assert.equal(memoryEntry("npm"), undefined)
+  // Shell syntax is never remembered.
+  assert.equal(memoryEntry("npm test; rm -rf /"), undefined)
 })
