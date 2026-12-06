@@ -438,7 +438,7 @@ export default Plugin.define({
 
       /** The runtime has no API for this model (a decision model on a provider without one). */
       const unsupportedBackend = (error: unknown) =>
-        /no decision API|chat model, not a decision model|not a decision model/i.test(String(error))
+        /no decision API|chat model, not a decision model|not a decision model|model unavailable|no-route|model not found/i.test(String(error))
 
       const unavailableFrom = (error: unknown) => {
         const detail = error instanceof ReviewTimeoutError

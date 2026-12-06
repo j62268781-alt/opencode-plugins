@@ -969,3 +969,20 @@ test("a stage-1 model the runtime cannot call falls back to stage 2", async () =
     { providerID: "test", id: "chat-reviewer" },
   ])
 })
+
+test("an unresolvable stage-1 model also falls back to stage 2", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    texts: ["ALLOW"],
+    options: {
+      reviewer: {
+        stage1: { provider: "magpie", id: "qwen-decision/decision-model-preview", type: "decision" },
+        stage2: { provider: "test", id: "chat-reviewer" },
+      },
+    },
+    decisionBehavior: () => { throw new Error("Model unavailable: magpie/qwen-decision/decision-model-preview") },
+  })
+  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "allow")
+  assert.equal(calls.decisions.length, 1)
+  assert.equal(calls.text.length, 1)
+})
