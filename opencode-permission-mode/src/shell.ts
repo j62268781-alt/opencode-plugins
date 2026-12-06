@@ -8,6 +8,8 @@
 
 import os from "node:os"
 import path from "node:path"
+import { forEachChild, parse } from "unbash"
+import type { Command, Redirection, SyntaxNode, Word, WordPart } from "unbash"
 import { insideWorkspace, isCredentialPath, isProtectedWrite } from "./paths.js"
 
 /** Their meaning depends on the shell that evaluates the command. */
@@ -259,8 +261,70 @@ function namesCredential(arg: string, readsFiles: boolean): boolean {
   return readsFiles && isCredentialPath(arg)
 }
 
-export function isReadOnlyCommand(command: string): boolean {
-  const tokens = words(command)
+/**
+ * Every `Command` node in a Bash parse tree, or undefined when the input is not
+ * valid Bash. PowerShell-only syntax that unbash cannot parse takes the legacy
+ * tokenizer path instead, so a parse failure never turns into an allow.
+ */
+function parsedCommands(command: string): Command[] | undefined {
+  let tree
+  try {
+    tree = parse(command)
+  } catch {
+    return undefined
+  }
+  if (tree.errors && tree.errors.length > 0) return undefined
+  const commands: Command[] = []
+  const visit = (node: SyntaxNode) => {
+    if (node.type === "Command") commands.push(node)
+    forEachChild(node, visit)
+  }
+  visit(tree)
+  return commands.length > 0 ? commands : undefined
+}
+
+/** A word is literal when it contains no expansion, substitution or brace expansion. */
+function literalWord(word: Word | undefined): boolean {
+  if (!word) return false
+  if (!word.parts) return true
+  return word.parts.every(literalPart)
+}
+
+function literalPart(part: WordPart): boolean {
+  switch (part.type) {
+    case "Literal":
+    case "SingleQuoted":
+    case "AnsiCQuoted":
+    case "Glob":
+      return true
+    case "DoubleQuoted":
+      return ((part as { parts?: readonly WordPart[] }).parts ?? []).every(literalPart)
+    default:
+      return false
+  }
+}
+
+/** A redirect that only merges or discards streams does not write a file. */
+function harmlessRedirect(redirect: Redirection): boolean {
+  if (redirect.type !== "Redirect") return false
+  if (redirect.operator === ">&") return true
+  return redirect.operator === ">" && (redirect.target?.value === "$null" || redirect.target?.value === "NUL")
+}
+
+/** Literal tokens of one simple command, or undefined when it cannot be judged statically. */
+function literalTokens(cmd: Command): string[] | undefined {
+  if (cmd.prefix.some((part) => part.type === "Assignment")) return undefined
+  if (cmd.redirects.some((redirect) => !harmlessRedirect(redirect))) return undefined
+  if (!literalWord(cmd.name)) return undefined
+  const args: string[] = []
+  for (const arg of cmd.args) {
+    if (arg.type !== "Word" || !literalWord(arg)) return undefined
+    args.push(arg.value)
+  }
+  return [(cmd.name as Word).value, ...args]
+}
+
+function isReadOnlyTokens(tokens: string[] | undefined): boolean {
   if (!tokens || tokens.length === 0) return false
   // A leading `//` or `\\` is a network share, which is a network request.
   if (tokens.some((token) => token.startsWith("//") || token.startsWith("\\\\"))) return false
@@ -272,6 +336,12 @@ export function isReadOnlyCommand(command: string): boolean {
   if (args.some((arg) => /^env:/i.test(arg))) return false
   if (args.some((arg) => namesCredential(arg, READS_FILES.has(root)))) return false
   return !hasSideEffect(root, args.filter((arg) => arg.startsWith("-")))
+}
+
+export function isReadOnlyCommand(command: string): boolean {
+  const commands = parsedCommands(command)
+  if (commands) return commands.every((cmd) => isReadOnlyTokens(literalTokens(cmd)))
+  return isReadOnlyTokens(words(command))
 }
 
 /**
@@ -382,11 +452,7 @@ const VERSION_FLAG = /^(?:--?version|--help|-v|-h)$/i
  * determined from the command line: an interpreter, a project script through a
  * package manager, or a local executable. Only these commands reach the reviewer.
  */
-export function runsUnknownScript(command: string): boolean {
-  const trimmed = command.trim().replace(/^["']/, "")
-  // ./deploy.sh, .\run.ps1 and other relative executables.
-  if (/^[.][\\/]/.test(trimmed)) return true
-  const parts = trimmed.split(/\s+/).filter(Boolean)
+function isUnknownScriptTokens(parts: readonly string[]): boolean {
   const first = parts[0]?.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.(?:exe|cmd|bat|ps1)$/, "")
   if (!first) return false
   if (/^(?:source|eval)$/.test(first)) return true
@@ -401,6 +467,26 @@ export function runsUnknownScript(command: string): boolean {
   if (first === "make" || first === "just" || first === "task") return true
   const subcommand = args.find((arg) => !arg.startsWith("-"))?.toLowerCase()
   return !subcommand || !QUERY_SUBCOMMAND.test(subcommand)
+}
+
+function commandTokens(cmd: Command): string[] {
+  const name = cmd.name?.value ?? ""
+  const args = cmd.args.flatMap((arg) => (arg.type === "Word" ? [arg.value] : []))
+  return [name, ...args]
+}
+
+export function runsUnknownScript(command: string): boolean {
+  const commands = parsedCommands(command)
+  if (commands) {
+    return commands.some((cmd) => {
+      if (/^[.][\\/]/.test((cmd.name?.value ?? "").trim())) return true
+      return isUnknownScriptTokens(commandTokens(cmd))
+    })
+  }
+  const trimmed = command.trim().replace(/^["']/, "")
+  // ./deploy.sh, .\run.ps1 and other relative executables.
+  if (/^[.][\\/]/.test(trimmed)) return true
+  return isUnknownScriptTokens(trimmed.split(/\s+/).filter(Boolean))
 }
 
 

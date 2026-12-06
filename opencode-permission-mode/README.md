@@ -35,10 +35,13 @@ broad rule cannot; see below.
 ### What `auto` gates
 
 1. **A destructive shell command.** Recoverable destruction asks: `rm -rf *`, `git branch -D`,
-   `chown -R`, `find -delete`, `git commit --amend`, `gh repo create`. Catastrophic actions are
-   denied: `rm -rf /`, `~`, `.git`, `$VAR/*`; `git push --force`, `reset --hard`, `stash drop`;
-   a supervision-bypass flag; `curl … | bash`; `sudo`; `mkfs`; `chmod 777`; `gh repo delete`.
-   A few are authorized by the latest request (force push, discarding work, a named IaC stack).
+   `chown -R`, `find -delete`, `git commit --amend`, `gh repo create`. On Windows so do
+   `Remove-Item -Force`, `del /f`, `rd /s /q`, and GUI URL launches (`Start-Process`, `Invoke-Item`,
+   `mshta`, `rundll32 url.dll`, `explorer` with a URL). Catastrophic actions are denied: `rm -rf /`,
+   `~`, `.git`, `$VAR/*`; `git push --force`, `reset --hard`, `stash drop`; a supervision-bypass
+   flag; `curl … | bash`; `sudo`; `mkfs`; `chmod 777`; `gh repo delete`. A few are authorized by
+   the latest request (force push, discarding work, a named IaC stack). Wrappers (`sudo`, `env`,
+   `trap`, `bash -lc`) are unwrapped up to 8 levels; deeper nesting is denied.
 2. **A protected write.** An `edit`/`write`/`patch` to a self-modification or persistence surface
    inside the workspace, and a shell command that writes one. Protected: `.git/`, `.husky/`,
    `package.json`, `.npmrc`, `Makefile`, `justfile`, `taskfile`, `.github/workflows/`,
@@ -60,14 +63,12 @@ rejecting leaves the counters as they are.
 
 ### Known gaps against Qwen
 
-- Shell commands are judged from OpenCode's scanner output with conservative per-command checks,
-  not Qwen's tree-sitter AST. In this mode a command that is not a destructive action and does not
-  run a script is allowed, including `sed`, `awk`, `less`, `uniq`, environment assignments and
-  expansions. A lightweight open-source candidate is
-  [`unbash`](https://github.com/webpro-nl/unbash): synchronous, zero-dependency, about 26 KB gzip,
-  and Bash-focused. It does not parse PowerShell, which this plugin also needs to handle, so it is
-  not a safe drop-in parser for the current mixed-shell environment. `sh-syntax` wraps mvdan/sh and
-  covers more shell dialects, but adds a WASM runtime and initialization cost.
+- Bash commands are parsed with [`unbash`](https://github.com/webpro-nl/unbash): synchronous,
+  zero-dependency, about 26 KB gzip, a real AST for compound commands, pipelines, redirects and
+  wrapper scripts. PowerShell and `cmd` still use the conservative tokenizer because unbash does
+  not parse them; Qwen uses tree-sitter for both. A command is only read-only when every parsed
+  command is literal and no redirect writes a file; a dynamic word (`$cmd`, `$(...)`) or a
+  non-harmless redirect falls through to the normal gate instead of being proven safe.
 - OpenCode V2 has no `lsp` / `todo` permission action.
 - Over-broad allow rules are not honored as bypasses: tool-level or interpreter-wildcard
   Bash/Monitor, any Agent, and any Skill allow are treated as broad. Concrete rules do bypass.
@@ -168,7 +169,7 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 - `src/presets.ts` — rule sets
 - `src/index.ts` — server part: RPC, default mode, new-session initialization, the `auto` policy hook
 - `src/paths.ts` — workspace and symlink checks, env and credential path helpers
-- `src/shell.ts` — read-only, script, protected-write and outside-workspace detection
+- `src/shell.ts` — read-only, script, protected-write and outside-workspace detection (Bash via `unbash`)
 - `src/destructive.ts` — deterministic block/ask for destructive commands
 - `src/allow.ts` — concrete allow-rule matching and broad-rule rejection
 - `src/tracking.ts` — denial counters and the reasons a call is handed to the user

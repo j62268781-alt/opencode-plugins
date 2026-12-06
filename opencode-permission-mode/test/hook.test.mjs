@@ -338,6 +338,39 @@ test("git commit --amend asks the user", async () => {
   }
 })
 
+test("Windows force deletes and URL launches ask", async () => {
+  const { hook, calls } = await setup()
+  for (const command of [
+    'powershell -Command "Remove-Item test -Force"',
+    "Remove-Item -Recurse -Force test",
+    'cmd /c "del /f test.txt"',
+    'cmd /c "rd /s /q test"',
+    "Start-Process https://example.test",
+    "mshta https://example.test",
+  ]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)
+  }
+})
+
+test("wrappers are unwrapped and deep nesting fails closed", async () => {
+  for (const command of [
+    "sudo rm -rf /",
+    "sudo -u root rm -rf /",
+    "env A=1 rm -rf /",
+    "trap 'rm -rf /' EXIT",
+    "bash -lc 'rm -rf /'",
+    'bash -c "bash -c \'rm -rf /\'"',
+  ]) {
+    // A fresh session: three blocks in a row would otherwise hand the call over.
+    const { hook } = await setup()
+    assert.equal((await outcome(hook, "shell", [command])).effect, "deny", command)
+  }
+  const { hook } = await setup()
+  // Nine nested env wrappers exceed the depth cap.
+  const deep = `${Array.from({ length: 9 }, () => "env").join(" ")} rm -rf /tmp/x`
+  assert.equal((await outcome(hook, "shell", [deep])).effect, "deny")
+})
+
 test("quoted text is data, not a command", async () => {
   const { hook, calls } = await setup()
   assert.equal(await reviewed(hook, calls, "shell", ['git commit -m "fix rm -rf / handling"']), "allow")

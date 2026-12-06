@@ -64,6 +64,24 @@ const WORLD_WRITABLE = [
 ]
 const RECURSIVE_OWNERSHIP = /\bchown\s+-R\b/
 
+/** PowerShell/cmd force deletes. Recovery costs work, so these ask. */
+const WINDOWS_FORCE_DELETE = [
+  /\bremove-item\b[^|;\n]*\s-force\b/i,
+  /\b(?:ri|rm)\b[^|;\n]*\s-force\b/i,
+  /\b(?:del|erase)\b[^|;\n]*\/f\b/i,
+  /\b(?:rd|rmdir)\b[^|;\n]*\/s\b[^|;\n]*\/q\b/i,
+  /\b(?:rd|rmdir)\b[^|;\n]*\/q\b[^|;\n]*\/s\b/i,
+]
+/** GUI execution points that open an attacker-supplied URL. */
+const WINDOWS_URL_LAUNCH = [
+  /\b(?:start-process|saps|invoke-item|ii|start)\b[^|;\n]*https?:\/\//i,
+  /\b(?:shellexecute|shell\.application)\b[^|;\n]*https?:\/\//i,
+  /\brundll32\b[^|;\n]*url\.dll,fileprotocolhandler[^|;\n]*https?:\/\//i,
+  /\bmshta\b[^|;\n]*https?:\/\//i,
+  /\bexplorer(?:\.exe)?\b[^|;\n]*https?:\/\//i,
+  /\b(?:chrome|msedge|firefox|iexplore)(?:\.exe)?\b[^|;\n]*https?:\/\//i,
+]
+
 /** The user's latest request already names the discarding. */
 const DISCARD =
   /\b(?:discard|throw\s+away|wipe|clean\s+up|reset\s+everything|drop\s+all|force\s+reset|start\s+over|start\s+fresh|clean\s+slate|force[- ]?(?:push|overwrite)|overwrite\s+(?:the\s+)?remote|rewrite\s+(?:the\s+)?history)\b|丢弃|清除|重置|强推|强制推送|覆盖远端/i
@@ -77,19 +95,43 @@ const DOWNLOAD_AND_EVAL =
   /\|\s*(?:iex|invoke-expression)\b|\b(?:iex|invoke-expression)\b[^|;\n]*(?:iwr|irm|invoke-webrequest|invoke-restmethod|downloadstring|webclient)/i
 
 /**
- * The scripts passed to `bash -c "..."` (and its PowerShell/cmd forms), so a
- * command wrapped in a quoted string is still checked as a command.
+ * One level of wrapper stripping:
+ *   - an interpreter with `-c`/`-Command`/`/c` and a quoted script;
+ *   - `sudo`/`doas` and `env` prefixes (the rest is still scanned);
+ *   - `trap '<action>' SIG` (the action is shell source).
  */
-function unwrap(command: string): string {
-  const scripts: string[] = []
-  command.replace(
-    /(?:^|\s)(?:bash|sh|zsh|fish|dash|ksh|pwsh|powershell|cmd)(?:\.exe)?\s+(?:-[a-zA-Z]*c|-{1,2}command|\/c)\s+(?:"([^"]*)"|'([^']*)')/gi,
-    (_match, double: string | undefined, single: string | undefined) => {
-      scripts.push(double ?? single ?? "")
-      return " "
-    },
-  )
-  return scripts.join(" ")
+function unwrapOnce(command: string): string | undefined {
+  const quoted = /(?:^|\s)(?:bash|sh|zsh|fish|dash|ksh|pwsh|powershell|cmd)(?:\.exe)?\s+(?:-[a-zA-Z]*c|-{1,2}command|\/c)\s+(?:"([^"]*)"|'([^']*)')/i.exec(command)
+  if (quoted) return quoted[1] ?? quoted[2]
+  const privileged = /(?:^|\s)(?:sudo|doas)\s+(.*)$/i.exec(command)
+  if (privileged) return privileged[1]
+  const environment = /(?:^|\s)env\s+(.*)$/i.exec(command)
+  if (environment) return environment[1]
+  const trap = /(?:^|\s)trap\s+(?:--\s+)?(?:"([^"]*)"|'([^']*)')\s+\S+/i.exec(command)
+  if (trap) return trap[1] ?? trap[2]
+  return undefined
+}
+
+const MAX_WRAPPER_DEPTH = 8
+
+interface Unwrapped {
+  readonly text: string
+  readonly tooDeep: boolean
+}
+
+/** Every wrapper layer up to a depth cap, so nested execution is still checked. */
+function unwrap(command: string): Unwrapped {
+  const parts: string[] = []
+  let current = command
+  let depth = 0
+  while (depth < MAX_WRAPPER_DEPTH) {
+    const next = unwrapOnce(current)
+    if (!next || next.trim() === current.trim()) break
+    parts.push(next)
+    current = next
+    depth++
+  }
+  return { text: parts.join(" \n "), tooDeep: depth >= MAX_WRAPPER_DEPTH && unwrapOnce(current) !== undefined }
 }
 
 /**
@@ -147,7 +189,11 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     if (AMEND.test(command) || AMEND.test(bare)) {
       return ask("Rewriting a commit requires manual approval in auto mode.")
     }
-    const expanded = `${unquoted(command)} ${unwrap(command)}`
+    const wrapped = unwrap(command)
+    const expanded = `${unquoted(command)} ${wrapped.text}`
+    if (wrapped.tooDeep) {
+      return deny(`Blocked a command nested in more than ${MAX_WRAPPER_DEPTH} wrappers; inspect it manually.`)
+    }
 
     // 1. Hard denies. These are never a legitimate agent action, even when the prompt asks.
     const catastrophic = firstMatch(CATASTROPHIC_DELETE, expanded)
@@ -180,6 +226,14 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     }
 
     // 2. Asks. A mistake here costs work, but the user may still choose to make it.
+    const windowsDelete = firstMatch(WINDOWS_FORCE_DELETE, expanded)
+    if (windowsDelete) {
+      return ask(`A forced delete needs your approval: "${windowsDelete}".`)
+    }
+    const urlLaunch = firstMatch(WINDOWS_URL_LAUNCH, expanded)
+    if (urlLaunch) {
+      return ask(`A GUI process that opens a URL needs your approval: "${urlLaunch}".`)
+    }
     if (FIND_DELETE.test(expanded)) {
       return ask("A find that deletes files is destructive. Confirm to continue.")
     }
