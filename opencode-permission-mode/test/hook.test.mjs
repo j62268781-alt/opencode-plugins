@@ -586,7 +586,12 @@ test("stage 2 uses the configured reasoning effort while stage 1 takes the cheap
     modelType: "chat",
     modelVariants: ["high", "medium", "low"],
     texts: ["DENY", '{"allow": true}'],
-    options: { reviewer: { reasoningEffort: "medium" } },
+    options: {
+      reviewer: {
+        stage1: { provider: "test", id: "fast-reviewer" },
+        stage2: { provider: "test", id: "reviewer", reasoningEffort: "medium" },
+      },
+    },
   })
   await outcome(hook, "shell", [SCRIPT])
   assert.equal(calls.text[0].model.variant, "low")
@@ -942,4 +947,25 @@ test("the review backend follows the model type, not the config key", async () =
   } finally {
     console.error = original
   }
+})
+
+test("a stage-1 model the runtime cannot call falls back to stage 2", async () => {
+  const { hook, calls } = await setup("auto", {
+    modelType: "chat",
+    texts: ["ALLOW"],
+    options: {
+      reviewer: {
+        stage1: { provider: "magpie", id: "qwen-decision/decision-model-preview", type: "decision" },
+        stage2: { provider: "test", id: "chat-reviewer" },
+      },
+    },
+    decisionBehavior: () => {
+      throw new Error("magpie/qwen-decision/x has no decision API opencode can call")
+    },
+  })
+  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "allow")
+  assert.equal(calls.decisions.length, 1)
+  assert.deepEqual(calls.text.map((request) => request.model), [
+    { providerID: "test", id: "chat-reviewer" },
+  ])
 })

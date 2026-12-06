@@ -2,8 +2,10 @@ export interface ReviewModel {
   readonly id: string
   readonly providerID: string
   readonly variant?: string
-  /** Forces an API instead of the one the model would be detected as. */
-  readonly backend?: "chat" | "decision"
+  /** The model's API family; the catalog or a gateway id decides when unset. */
+  readonly type?: "chat" | "decision"
+  /** Chat models only: the reasoning variant this stage asks for. */
+  readonly reasoningEffort?: string
 }
 
 /** User-owned trusted-infrastructure lists, in the order they are applied. */
@@ -25,8 +27,6 @@ export interface ReviewerSettings {
   readonly stage1TimeoutMs: number
   readonly contextTurns: number
   readonly hints: string
-  /** Reasoning effort or catalog variant for the chat path. */
-  readonly reasoningEffort?: string
   readonly guardian: GuardianPolicy
   /** Route every shell command through the reviewer, including read-only ones. */
   readonly classifyAllShell: boolean
@@ -135,12 +135,14 @@ function modelRef(value: unknown): ReviewModel | undefined {
   const providerID = nonEmptyString(value.provider)
   if (!id || !providerID) return undefined
   const variant = nonEmptyString(value.variant)
-  const backend = value.backend === "decision" || value.backend === "chat" ? value.backend : undefined
+  const type = value.type === "decision" || value.type === "chat" ? value.type : undefined
+  const effort = reasoningEffort(value.reasoningEffort)
   return {
     id,
     providerID,
     ...(variant ? { variant } : {}),
-    ...(backend ? { backend } : {}),
+    ...(type ? { type } : {}),
+    ...(effort ? { reasoningEffort: effort } : {}),
   }
 }
 
@@ -184,7 +186,6 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
     stage1TimeoutMs: durationMs(timeouts.stage1Ms, DEFAULT_STAGE1_TIMEOUT_MS),
     contextTurns: boundedNumber(configured.contextTurns, DEFAULT_CONTEXT_TURNS, 1, 8),
     hints: nonEmptyString(configured.hints)?.slice(0, MAX_HINT_LENGTH) ?? "",
-    reasoningEffort: reasoningEffort(configured.reasoningEffort),
     guardian: guardianPolicy(autoMode?.hints, autoMode?.environment),
     classifyAllShell: autoMode?.classifyAllShell === true,
   }
@@ -341,7 +342,7 @@ export function reviewInput(
 export function isSystemOneModel(model: ReviewModel): boolean {
   const id = model.id.toLowerCase()
   const provider = model.providerID.toLowerCase()
-  if (model.backend) return model.backend === "decision"
+  if (model.type) return model.type === "decision"
   // A gateway can serve a decision model under its own namespace, e.g. `qwen-decision/...`.
   if (/^qwen-decision\//.test(id)) return true
   if ((provider === "opencode" || provider === "typesafe-ai") && /^jev(?:[-.]|$)/.test(id)) return true

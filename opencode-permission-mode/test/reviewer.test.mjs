@@ -88,14 +88,12 @@ test("reviewer accepts chat, decision, reasoning effort and provider names", () 
       stage1: decisionConfig,
       contextTurns: 3,
       hints: "  prefer staging  ",
-      reasoningEffort: " LOW ",
     },
   })
   assert.deepEqual(settings.stage2, chat)
   assert.deepEqual(settings.stage1, decision)
   assert.equal(settings.contextTurns, 3)
   assert.equal(settings.hints, "prefer staging")
-  assert.equal(settings.reasoningEffort, "low")
 })
 
 test("old top-level reviewer keys are ignored", () => {
@@ -182,14 +180,15 @@ test("hard-deny entries are kept even when earlier lists consume the budget", ()
   assert.deepEqual(settings.guardian.hardDeny, ["disable git hooks"])
 })
 
-test("a gateway decision model is detected, and an explicit backend wins", () => {
+test("a gateway decision model is detected, and an explicit type wins", () => {
   assert.equal(isSystemOneModel({ providerID: "magpie", id: "qwen-decision/decision-model-preview" }), true)
   assert.equal(isSystemOneModel({ providerID: "magpie", id: "auto/deepseek-flash" }), false)
-  assert.equal(isSystemOneModel({ providerID: "magpie", id: "auto/deepseek-flash", backend: "decision" }), true)
-  assert.equal(isSystemOneModel({ providerID: "opencode", id: "jev-1.13", backend: "chat" }), false)
+  assert.equal(isSystemOneModel({ providerID: "magpie", id: "auto/deepseek-flash", type: "decision" }), true)
+  assert.equal(isSystemOneModel({ providerID: "opencode", id: "jev-1.13", type: "chat" }), false)
 
   const settings = reviewerSettings({
-    reviewer: { stage1: { provider: "magpie", id: "auto/deepseek-flash", backend: "decision" } },
+    reviewer: { stage1: { provider: "magpie", id: "auto/deepseek-flash", type: "decision", reasoningEffort: "HIGH" } },
   })
-  assert.equal(settings.stage1.backend, "decision")
+  assert.equal(settings.stage1.type, "decision")
+  assert.equal(settings.stage1.reasoningEffort, "high")
 })

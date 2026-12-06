@@ -93,12 +93,14 @@ Only protected writes, opaque scripts and `classifyAllShell` shell commands reac
 Reviews are two-stage, as in Qwen:
 
 - **Stage 1 (fast)** is a binary pass on the cheapest model: `reviewer.stage1` (Jev) when set,
-  then `reviewer.stage2`, then the session model. It uses the cheapest catalog variant and
-  `autoMode.classifier.timeouts.stage1Ms` (10 s).
+  then `reviewer.stage2`, then the session model. It uses the cheapest catalog variant — unless the
+  stage-1 model reference names a `reasoningEffort` — and `autoMode.classifier.timeouts.stage1Ms` (10 s).
 - **Stage 2 (thinking)** runs only when stage 1 blocks: `reviewer.stage2` when set, then the session
   model, then `reviewer.stage1`. A chat model answers JSON with a short reason; a decision model
-  answers allow/deny. It uses `reviewer.reasoningEffort` and
+  answers allow/deny. It uses the `reasoningEffort` on its own model reference and
   `autoMode.classifier.timeouts.stage2Ms` (30 s), and can downgrade the block.
+- If the stage-1 model has no callable API (a decision model behind an openai-compatible provider),
+  the first pass is retried once with the stage-2 model instead of handing every call to the user.
 - If stage 1 times out, the session model gets one independent review when it differs from the
   stage-1 model; any other failure falls back to manual approval.
 - A classifier denial is `Blocked by auto mode policy: <reason>` followed by the guidance. Fallbacks
@@ -107,9 +109,10 @@ Reviews are two-stage, as in Qwen:
   the model itself: a System One model (`jev*` on `opencode`/`typesafe-ai`, `typesafe/jev` on
   `commandcode`, `d1`/`d1-ultra` on `liquid-ai`, the Baseten decision models, and a gateway id under
   `qwen-decision/`) is called through the decisions API; anything else — including a chat model placed
-  under `stage1` — is called as chat. Add `"backend": "decision"` (or `"chat"`) to a model reference
-  when a gateway serves a decision model this plugin cannot recognise. The keys only decide which
-  model each stage prefers. `debug: true` prints the resolved route.
+  under `stage1` — is called as chat. Add `"type": "decision"` (or `"chat"`) to a model reference
+  when a gateway serves a decision model this plugin cannot recognise, and `"reasoningEffort"` to pick
+  the chat variant that model should answer with. The keys only decide which model each stage prefers.
+  `debug: true` prints the resolved route.
 
 Decision reviews receive up to five recent **user** turns by default; the compact chat prompt keeps
 the latest instruction and the two previous turns. Assistant and tool messages are excluded. Tool
@@ -140,9 +143,8 @@ Configure the classifier in an `autoMode` block and the models in `reviewer`:
 },
 "reviewer": {
   "stage1": { "provider": "opencode", "id": "jev-1.13" },
-  "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>" },
+  "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>", "reasoningEffort": "low" },
   "contextTurns": 5,
-  "reasoningEffort": "low",
   "hints": "Prefer explicit staging-only operations."
 }
 ```
@@ -221,10 +223,9 @@ Add to global `~/.config/opencode/opencode.json`:
         "classifier": { "timeouts": { "stage1Ms": 10000, "stage2Ms": 30000 } }
       },
       "reviewer": {
-        "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>" },
+        "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>", "reasoningEffort": "low" },
         "stage1": { "provider": "opencode", "id": "jev-1.13" },
-        "contextTurns": 5,
-        "reasoningEffort": "low"
+        "contextTurns": 5
       }
     }
   }
@@ -241,9 +242,8 @@ config — a repository must not be able to widen them.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `reviewer.stage2` | `{ provider, id, variant?, backend? }` | session model | Preferred model for the stage-2 review and the fallback stage-1 pass; called as chat unless it is a System One model. |
-| `reviewer.stage1` | `{ provider, id, variant?, backend? }` | — | Preferred model for the stage-1 pass. A System One model is called through the decisions API; any other model is called as chat. |
-| `reviewer.reasoningEffort` | `none \| minimal \| low \| medium \| high \| max` | — | Variant the stage-2 review asks for. |
+| `reviewer.stage2` | `{ provider, id, variant?, type?, reasoningEffort? }` | session model | Preferred model for the stage-2 review and the fallback stage-1 pass; called as chat unless it is a System One model. |
+| `reviewer.stage1` | `{ provider, id, variant?, type?, reasoningEffort? }` | — | Preferred model for the stage-1 pass. A System One model is called through the decisions API; any other model is called as chat. |
 | `reviewer.contextTurns` | number 1–8 | `5` | Recent **user** turns given to the reviewer. |
 | `reviewer.hints` | string, ≤ 2000 chars | — | Free-form extra instructions appended to the review policy. |
 | `autoMode.hints.allow` | string[] | `[]` | Trusted actions; an exception to soft deny and the trust boundary, never to a destructive or credential operation. |

@@ -292,8 +292,8 @@ export default Plugin.define({
           sessionModel = { id: fallback.data.modelID, providerID: fallback.data.providerID }
         }
       }
-      // Jev (decision) is the fast first pass when configured; chat or the session
-      // model is the stage-2 review that can produce a reason.
+      // stage1 is the fast first pass when configured; stage2 is the review that
+      // can produce a reason and downgrade a block.
       const stage1Model = reviewConfig.stage1 ?? reviewConfig.stage2 ?? sessionModel
       const stage2Model = reviewConfig.stage2 ?? sessionModel ?? reviewConfig.stage1
       if (!stage1Model) {
@@ -302,7 +302,7 @@ export default Plugin.define({
       }
 
       const routeFor = async (reviewerModel: ReviewModel, stage: "stage1" | "stage2"): Promise<ReviewRoute> => {
-        const key = `${stage}:${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewConfig.reasoningEffort ?? ""}`
+        const key = `${stage}:${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewerModel.reasoningEffort ?? ""}`
         const cached = reviewBackends.get(key)
         if (cached) return cached
         const route = await routeUncached(reviewerModel, stage)
@@ -312,7 +312,7 @@ export default Plugin.define({
 
       /** The backend follows the model, never the config key it was named under. */
       const routeUncached = async (reviewerModel: ReviewModel, stage: "stage1" | "stage2"): Promise<ReviewRoute> => {
-        const key = `${stage}:${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewConfig.reasoningEffort ?? ""}`
+        const key = `${stage}:${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewerModel.reasoningEffort ?? ""}`
 
         if (isSystemOneModel(reviewerModel)) {
           const route: ReviewRoute = { backend: "decision", model: reviewerModel }
@@ -329,16 +329,16 @@ export default Plugin.define({
           entry.providerID === reviewerModel.providerID &&
           (entry.modelID === reviewerModel.id || entry.id === reviewerModel.id),
         )
-        const backend = reviewerModel.backend === "chat"
+        const backend = reviewerModel.type === "chat"
           ? "chat"
           : info?.type === "decision"
             ? "decision"
             : "chat"
         const route: ReviewRoute = {
           backend,
-          // Stage 1 takes the cheapest variant; stage 2 takes the configured effort.
+          // A chat model uses the effort its stage names, and the cheapest variant otherwise.
           model: backend === "chat"
-            ? preferLowReasoning(reviewerModel, info?.variants, stage === "stage2" ? reviewConfig.reasoningEffort : undefined)
+            ? preferLowReasoning(reviewerModel, info?.variants, reviewerModel.reasoningEffort)
             : reviewerModel,
         }
         reviewBackends.set(key, route)
@@ -436,6 +436,10 @@ export default Plugin.define({
           : `Blocked by auto mode policy.\n${DENIAL_GUIDANCE}`
       }
 
+      /** The runtime has no API for this model (a decision model on a provider without one). */
+      const unsupportedBackend = (error: unknown) =>
+        /no decision API|chat model, not a decision model|not a decision model/i.test(String(error))
+
       const unavailableFrom = (error: unknown) => {
         const detail = error instanceof ReviewTimeoutError
           ? "timed out"
@@ -451,8 +455,18 @@ export default Plugin.define({
       try {
         first = await decideStage1(stage1Model)
       } catch (error) {
-        // Only a stage-1 deadline gets the distinct session-model review, as in Qwen.
-        if (error instanceof ReviewTimeoutError && sessionModel && !sameModel(sessionModel, stage1Model)) {
+        if (unsupportedBackend(error) && stage2Model && !sameModel(stage2Model, stage1Model)) {
+          // A stage-1 model the runtime cannot call falls back to stage 2 for the
+          // first pass, so a misconfigured Jev model does not turn into constant asks.
+          trace("reviewer: stage-1 model has no callable API, using stage 2 for the first pass")
+          try {
+            first = await decideStage1(stage2Model)
+          } catch (fallbackError) {
+            unavailableFrom(fallbackError)
+            return
+          }
+        } else if (error instanceof ReviewTimeoutError && sessionModel && !sameModel(sessionModel, stage1Model)) {
+          // Only a stage-1 deadline gets the distinct session-model review, as in Qwen.
           try {
             const result = await decideStage2(sessionModel)
             if (!result) {
@@ -469,9 +483,10 @@ export default Plugin.define({
             unavailableFrom(fallbackError)
             return
           }
+        } else {
+          unavailableFrom(error)
+          return
         }
-        unavailableFrom(error)
-        return
       }
 
       if (first === undefined) {
