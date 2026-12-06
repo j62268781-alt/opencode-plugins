@@ -905,3 +905,41 @@ test("the decision path stays out of the log unless debug is on", async () => {
   }
   assert.equal(lines.filter((line) => line.includes("[permission-mode]")).length, 0)
 })
+
+test("the review backend follows the model type, not the config key", async () => {
+  const lines = []
+  const original = console.error
+  console.error = (...args) => lines.push(args.join(" "))
+  try {
+    // A plain chat model placed under `decision` is still reviewed as chat.
+    const chat = await setup("auto", {
+      options: {
+        debug: true,
+        reviewer: { decision: { provider: "test", id: "chat-model" }, chat: { provider: "test", id: "chat-model" } },
+        autoMode: { classifier: { timeouts: { stage1Ms: 50 } } },
+      },
+      modelType: "chat",
+      texts: ["ALLOW"],
+      decisions: ["allow"],
+    })
+    await outcome(chat.hook, "shell", [SCRIPT])
+    assert.ok(lines.some((line) => line.includes('"stage":"stage1"') && line.includes('"backend":"chat"')), lines.join("\n"))
+
+    lines.length = 0
+    // A System One model is reviewed with the decisions API wherever it is configured.
+    const decision = await setup("auto", {
+      options: {
+        debug: true,
+        reviewer: { decision: { provider: "opencode", id: "jev-1.13" } },
+      },
+      modelType: "decision",
+      decisions: ["allow"],
+    })
+    await outcome(decision.hook, "shell", [SCRIPT])
+    assert.ok(lines.some((line) => line.includes('"stage":"stage1"') && line.includes('"backend":"decision"')), lines.join("\n"))
+    assert.equal(decision.calls.decisions.length, 1)
+    assert.equal(decision.calls.text.length, 0)
+  } finally {
+    console.error = original
+  }
+})

@@ -305,6 +305,14 @@ export default Plugin.define({
         const key = `${stage}:${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewConfig.reasoningEffort ?? ""}`
         const cached = reviewBackends.get(key)
         if (cached) return cached
+        const route = await routeUncached(reviewerModel, stage)
+        trace("reviewer route", { stage, model: route.model, backend: route.backend })
+        return route
+      }
+
+      /** The backend follows the model, never the config key it was named under. */
+      const routeUncached = async (reviewerModel: ReviewModel, stage: "stage1" | "stage2"): Promise<ReviewRoute> => {
+        const key = `${stage}:${reviewerModel.providerID}/${reviewerModel.id}#${reviewerModel.variant ?? ""}#${reviewConfig.reasoningEffort ?? ""}`
 
         if (isSystemOneModel(reviewerModel)) {
           const route: ReviewRoute = { backend: "decision", model: reviewerModel }

@@ -103,6 +103,11 @@ Reviews are two-stage, as in Qwen:
   stage-1 model; any other failure falls back to manual approval.
 - A classifier denial is `Blocked by auto mode policy: <reason>` followed by the guidance. Fallbacks
   use Qwen's wording ("consecutive denial limit", "session denial limit", …).
+- `reviewer.decision` and `reviewer.chat` name a **model**, not an API. The backend is chosen from
+  the model itself: a System One model (`jev*` on `opencode`/`typesafe-ai`, `typesafe/jev` on
+  `commandcode`, `d1`/`d1-ultra` on `liquid-ai`, the Baseten decision models) is called through the
+  decisions API; anything else — including a chat model placed under `decision` — is called as chat.
+  The keys only decide which model each stage prefers. `debug: true` prints the resolved route.
 
 Decision reviews receive up to five recent **user** turns by default; the compact chat prompt keeps
 the latest instruction and the two previous turns. Assistant and tool messages are excluded. Tool
@@ -234,8 +239,8 @@ config — a repository must not be able to widen them.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `reviewer.chat` | `{ provider, id, variant? }` | session model | Chat model for the stage-2 review and the fallback stage-1 pass. |
-| `reviewer.decision` | `{ provider, id, variant? }` | — | System One model for the binary stage-1 pass; preferred when set. |
+| `reviewer.chat` | `{ provider, id, variant? }` | session model | Preferred model for the stage-2 review and the fallback stage-1 pass; called as chat unless it is a System One model. |
+| `reviewer.decision` | `{ provider, id, variant? }` | — | Preferred model for the stage-1 pass. A System One model is called through the decisions API; any other model is called as chat. |
 | `reviewer.reasoningEffort` | `none \| minimal \| low \| medium \| high \| max` | — | Variant the stage-2 review asks for. |
 | `reviewer.contextTurns` | number 1–8 | `5` | Recent **user** turns given to the reviewer. |
 | `reviewer.hints` | string, ≤ 2000 chars | — | Free-form extra instructions appended to the review policy. |
