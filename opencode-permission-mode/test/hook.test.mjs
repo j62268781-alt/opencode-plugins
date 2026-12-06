@@ -1075,3 +1075,26 @@ test("find, chmod and chown are read from their tokens", () => {
   assert.equal(effect("chmod 755 x"), undefined)
   assert.equal(effect("chmod +x script.sh"), undefined)
 })
+
+test("Windows deleters match flags as tokens, not as substrings", () => {
+  const effect = (command) => destructiveGuard([command], "")?.effect
+  for (const command of [
+    "del /f x.txt",
+    "DEL /F x.txt",
+    "erase /f x.txt",
+    "rd /s /q x",
+    "rmdir /Q /S x",
+    "Remove-Item -Force x",
+    "Remove-Item -Force:$true x",
+    "ri -Force x",
+    'cmd /c "del /f x.txt"',
+    "if ($true) { Remove-Item x -Force }",
+  ]) {
+    assert.equal(effect(command), "ask", command)
+  }
+  // A path that merely contains /f is not a flag, and a recursive delete is not a forced one.
+  assert.equal(effect("del C:/f"), undefined)
+  assert.equal(effect("rd /s x"), undefined)
+  assert.equal(effect("Remove-Item x"), undefined)
+  assert.equal(effect("Get-ChildItem -Force"), undefined)
+})

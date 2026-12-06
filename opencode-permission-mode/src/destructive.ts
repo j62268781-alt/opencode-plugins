@@ -214,6 +214,37 @@ function recursiveOwnership(command: string): string | undefined {
   return undefined
 }
 
+/** PowerShell and cmd deleters; their flags are matched as tokens, not as substrings. */
+const WINDOWS_DELETERS = new Set(["del", "erase", "rd", "rmdir", "remove-item", "ri", "rm"])
+
+/** A plain deleter segment judged from its arguments. */
+function windowsVerdict(command: string): string | undefined {
+  for (const segment of segments(command)) {
+    const tokens = words(segment)
+    const head = tokens[0]?.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")
+    if (!head || !WINDOWS_DELETERS.has(head)) continue
+    const args = tokens.slice(1).map((token) => token.toLowerCase())
+    if ((head === "del" || head === "erase") && args.includes("/f")) return segment
+    if ((head === "rd" || head === "rmdir") && args.includes("/s") && args.includes("/q")) return segment
+    if (args.some((arg) => /^-force(?::.*)?$/.test(arg))) return segment
+  }
+  return undefined
+}
+
+/**
+ * The regex fallback, applied only where a segment is not a plain deleter: a wrapper
+ * (`cmd /c "del /f x"`) or a script block still needs the text form.
+ */
+function windowsForceDeleteText(command: string): string | undefined {
+  for (const segment of segments(command)) {
+    const head = words(segment)[0]?.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "") ?? ""
+    if (WINDOWS_DELETERS.has(head)) continue
+    const match = firstMatch(WINDOWS_FORCE_DELETE, segment)
+    if (match) return match
+  }
+  return undefined
+}
+
 /**
  * `rm` judged from its own tokens, as Codex does: force may be bundled (`-fr`), split
  * (`-r -f`), long (`--force`) or follow the operand, and everything after `--` is a
@@ -365,7 +396,7 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     }
 
     // 2. Asks. A mistake here costs work, but the user may still choose to make it.
-    const windowsDelete = firstMatch(WINDOWS_FORCE_DELETE, expanded)
+    const windowsDelete = windowsVerdict(expanded) ?? windowsForceDeleteText(expanded)
     if (windowsDelete) {
       return ask(`A forced delete needs your approval: "${windowsDelete}".`)
     }
