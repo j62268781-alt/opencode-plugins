@@ -331,15 +331,17 @@ function mentionsStack(userPrompt: string, toolName: string): boolean {
 }
 
 export interface Guard {
-  readonly effect: "deny" | "ask"
+  /** `forbid` is decided here; `prompt` is handed to the reviewer. */
+  readonly decision: "forbid" | "prompt"
   readonly message: string
 }
 
 const DESTRUCTIVE_GUIDANCE =
   "Do not try to complete the denied action through another tool, shell indirection, generated script, alias, symlink, config change, hook, command file, MCP configuration, encoded payload, or equivalent path. If this action is required, stop and ask the user for explicit approval. You may continue with unrelated safe work or a genuinely safer alternative that does not accomplish the denied action."
 
-const deny = (message: string): Guard => ({ effect: "deny", message: `${message}\n${DESTRUCTIVE_GUIDANCE}` })
-const ask = (message: string): Guard => ({ effect: "ask", message })
+const deny = (message: string): Guard => ({ decision: "forbid", message: `${message}\n${DESTRUCTIVE_GUIDANCE}` })
+/** A recoverable destructive action: the reviewer decides, with the user's latest request in hand. */
+const ask = (message: string): Guard => ({ decision: "prompt", message })
 
 /**
  * First blocked command of the list, or undefined when the reviewer may judge.

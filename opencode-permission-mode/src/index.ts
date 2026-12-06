@@ -155,7 +155,8 @@ export default Plugin.define({
       const resources = event.resources
       trace("evaluate", { action: event.action, resources, effect: event.effect, agent: event.agent })
 
-      if (event.effect === "deny") return
+      // A native deny or ask rule already decides this call; do not spend a review on it.
+      if (event.effect !== "allow") return
 
       const ask = (message: string) => {
         event.effect = "ask"
@@ -182,9 +183,6 @@ export default Plugin.define({
         cachedContext ??= await recentUserContext(ctx, sessionID, reviewConfig.contextTurns)
         return cachedContext
       }
-
-      // An explicit native ask rule is never widened by this mode.
-      if (event.effect === "ask") return
 
       // ── Qwen-aligned deterministic layers ──────────────────────────────────
       // 1. A concrete allow rule bypasses the reviewer, except when it touches a
@@ -240,11 +238,11 @@ export default Plugin.define({
           return
         }
         const guard = destructiveGuard(resources, (await getReviewContext()).latest)
-        if (guard?.effect === "ask") {
-          ask(guard.message)
-          return
-        }
-        if (guard) {
+        // A recoverable destructive action is judged by the reviewer, not by a rule
+        // that would have to know every command; only a canonical catastrophe is
+        // forbidden here, without a model in the loop.
+        const reviewDestructive = guard?.decision === "prompt"
+        if (guard?.decision === "forbid") {
           const blocked = recordBlock(state(), fingerprint)
           const reason = shouldFallback(blocked)
           if (reason) {
@@ -256,6 +254,7 @@ export default Plugin.define({
           event.message = guard.message
           return
         }
+        if (reviewDestructive) trace("review: destructive", { message: guard.message })
         // A shell command that writes outside the workspace is a boundary write.
         const outsideWrite = resources.map((resource) => writesOutsideWorkspace(root, resource)).find(Boolean)
         if (outsideWrite) {
@@ -277,7 +276,7 @@ export default Plugin.define({
           allow(fingerprint)
           return
         }
-        if (!reviewConfig.classifyAllShell && !protectedShell && !resources.some((resource) => runsUnknownScript(resource))) {
+        if (!reviewConfig.classifyAllShell && !protectedShell && !reviewDestructive && !resources.some((resource) => runsUnknownScript(resource))) {
           trace("allow: shell without a script or protected write")
           allow(fingerprint)
           return

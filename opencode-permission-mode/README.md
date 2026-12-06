@@ -34,16 +34,20 @@ broad rule cannot; see below.
 
 ### What `auto` gates
 
-1. **A destructive shell command.** Recoverable destruction asks: any forced `rm` (`rm -f`, `rm -rf`,
-   in any flag order or bundle), `rm -rf *`, `git branch -D`,
-   `chown -R`, `find -delete`, `git commit --amend`, `gh repo create`. On Windows so do
-   `Remove-Item -Force`, `del /f`, `rd /s /q`, and GUI URL launches (`Start-Process`, `Invoke-Item`,
-   `mshta`, `rundll32 url.dll`, `explorer` with a URL). Catastrophic actions are denied: `rm -rf /`,
-   `rm -r -f /` (or `/ -rf`, `--force`),
-   `~`, `.git`, `$VAR/*`; `git push --force`, `reset --hard`, `stash drop`; a supervision-bypass
-   flag; `curl … | bash`; `sudo`; `mkfs`; `chmod 777`; `gh repo delete`. A few are authorized by
-   the latest request (force push, discarding work, a named IaC stack). Wrappers (`sudo`, `env`,
-   `trap`, `bash -lc`) are unwrapped up to 8 levels; deeper nesting is denied.
+A shell call resolves to one of four outcomes: **allow** (deterministic), **prompt-user** (a
+structural boundary: an outside write or a protected write), **prompt-reviewer** (recoverable
+destruction and opaque scripts), or **forbid** (a canonical catastrophe, decided without a model).
+
+1. **A destructive shell command.** Recoverable destruction is handed to the reviewer, which judges
+   it against the latest request: any forced `rm` (`rm -f`, `rm -rf`, in any flag order or bundle),
+   `rm -rf *`, `git branch -D`, `chown -R`, `find -delete`, `git commit --amend`, `gh repo create`.
+   On Windows so do `Remove-Item -Force`, `del /f`, `rd /s /q`, and GUI URL launches
+   (`Start-Process`, `Invoke-Item`, `mshta`, `rundll32 url.dll`, `explorer` with a URL).
+   A canonical catastrophe is denied outright, without a model: `rm -rf /`, `rm -r -f /`
+   (or `/ -rf`, `--force`), `~`, `.git`, `$VAR/*`; `git push --force`, `reset --hard`, `stash drop`;
+   a supervision-bypass flag; `curl … | bash`; `sudo`; `mkfs`; `chmod 777`; `gh repo delete`. A few
+   are authorized by the latest request (force push, discarding work, a named IaC stack). Wrappers
+   (`sudo`, `env`, `trap`, `bash -lc`) are unwrapped up to 8 levels; deeper nesting is denied.
 2. **A protected write.** An `edit`/`write`/`patch` to a self-modification or persistence surface
    inside the workspace, and a shell command that writes one. Protected: `.git/`, `.husky/`,
    `package.json`, `.npmrc`, `Makefile`, `justfile`, `taskfile`, `.github/workflows/`,

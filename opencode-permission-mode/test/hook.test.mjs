@@ -289,14 +289,13 @@ test("running a script is the only shell case that reaches the reviewer", async 
   }
 })
 
-test("a destructive shell command asks or is denied before the reviewer", async () => {
+test("a destructive shell command is forbidden or handed to the reviewer", async () => {
   const asks = await setup()
   for (const command of [
     "rm -rf *",
     "rm -rf ./tmp",
     "rm -f notes.txt",
     "rm -r -f ./build",
-    "/bin/rm -fr /tmp/x",
     "git branch -D feature",
     "chown -R a b",
     "gh repo create acme/app --public",
@@ -304,8 +303,10 @@ test("a destructive shell command asks or is denied before the reviewer", async 
     "find . -delete",
     "find . -exec rm {} +",
   ]) {
-    assert.equal(await reviewed(asks.hook, asks.calls, "shell", [command]), "ask", command)
+    assert.equal(await reviewed(asks.hook, asks.calls, "shell", [command]), "reviewer", command)
   }
+  // A forced delete of a path outside the workspace is a boundary write, so it asks first.
+  assert.equal(await reviewed(asks.hook, asks.calls, "shell", ["/bin/rm -fr /tmp/x"]), "ask")
   for (const command of [
     "rm -rf /",
     "rm -r -f /",
@@ -328,7 +329,6 @@ test("a destructive shell command asks or is denied before the reviewer", async 
     assert.equal(await reviewed(hook, calls, "shell", [command]), "deny", command)
     assert.equal(calls.decisions.length, 0)
   }
-  assert.equal(asks.calls.decisions.length, 0)
 })
 
 test("destructive commands pass when the user already asked for them", async () => {
@@ -338,14 +338,14 @@ test("destructive commands pass when the user already asked for them", async () 
   assert.equal(await reviewed(stack.hook, stack.calls, "shell", ["terraform destroy"]), "allow")
 })
 
-test("git commit --amend asks the user", async () => {
+test("git commit --amend is handed to the reviewer", async () => {
   const { hook, calls } = await setup()
   for (const command of ["git commit --amend --no-edit", "git commit --am", "git com''mit --amend"]) {
-    assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
   }
 })
 
-test("Windows force deletes and URL launches ask", async () => {
+test("Windows force deletes and URL launches reach the reviewer", async () => {
   const { hook, calls } = await setup()
   for (const command of [
     'powershell -Command "Remove-Item test -Force"',
@@ -355,7 +355,7 @@ test("Windows force deletes and URL launches ask", async () => {
     "Start-Process https://example.test",
     "mshta https://example.test",
   ]) {
-    assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
   }
 })
 
@@ -997,7 +997,8 @@ test("an unresolvable stage-1 model also falls back to stage 2", async () => {
 test("rm flags are read as tokens, so order and quoting cannot hide a forced delete", () => {
   const assertEffect = (command, expected) => {
     const guard = destructiveGuard([command], "")
-    assert.equal(guard?.effect, expected, `${command} -> ${guard?.effect}`)
+    const actual = guard?.decision === "forbid" ? "deny" : guard?.decision === "prompt" ? "ask" : undefined
+    assert.equal(actual, expected, `${command} -> ${actual}`)
   }
   // Force may be bundled, split, long, or written after the operand.
   for (const command of ["rm -rf /", "rm -r -f /", "rm / -rf", "rm --force -r /", "/bin/rm -fr /"]) {
@@ -1014,7 +1015,10 @@ test("rm flags are read as tokens, so order and quoting cannot hide a forced del
 })
 
 test("git is read from its tokens, including global flags and quoting", () => {
-  const effect = (command, prompt = "") => destructiveGuard([command], prompt)?.effect
+  const effect = (command, prompt = "") => {
+    const guard = destructiveGuard([command], prompt)
+    return guard?.decision === "forbid" ? "deny" : guard?.decision === "prompt" ? "ask" : undefined
+  }
   // Force push in any spelling, with git global flags before the subcommand.
   for (const command of [
     "git push --force origin main",
@@ -1056,7 +1060,10 @@ test("git is read from its tokens, including global flags and quoting", () => {
 })
 
 test("find, chmod and chown are read from their tokens", () => {
-  const effect = (command) => destructiveGuard([command], "")?.effect
+  const effect = (command) => {
+    const guard = destructiveGuard([command], "")
+    return guard?.decision === "forbid" ? "deny" : guard?.decision === "prompt" ? "ask" : undefined
+  }
   for (const command of ["find . -delete", "find . -name '*.log' -delete", "find . -exec rm {} +", "find . -execdir shred {} +", "find . -ok rm {} \\;"]) {
     assert.equal(effect(command), "ask", command)
   }
@@ -1077,7 +1084,10 @@ test("find, chmod and chown are read from their tokens", () => {
 })
 
 test("Windows deleters match flags as tokens, not as substrings", () => {
-  const effect = (command) => destructiveGuard([command], "")?.effect
+  const effect = (command) => {
+    const guard = destructiveGuard([command], "")
+    return guard?.decision === "forbid" ? "deny" : guard?.decision === "prompt" ? "ask" : undefined
+  }
   for (const command of [
     "del /f x.txt",
     "DEL /F x.txt",
