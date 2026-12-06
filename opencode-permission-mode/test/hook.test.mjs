@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import plugin from "../dist-test/index.js"
+import { destructiveGuard } from "../dist-test/destructive.js"
 
 const MODE_KEY = "capsule.permissionMode"
 const SESSION = "ses_test"
@@ -257,7 +258,6 @@ test("plain shell commands are allowed without a model", async () => {
     "cat server.pem",
     "cat credentials",
     "ls 2>err.txt",
-    "rm -rf ./tmp",
     "npm ls",
     "npm --version",
     "node --version",
@@ -293,6 +293,10 @@ test("a destructive shell command asks or is denied before the reviewer", async 
   const asks = await setup()
   for (const command of [
     "rm -rf *",
+    "rm -rf ./tmp",
+    "rm -f notes.txt",
+    "rm -r -f ./build",
+    "/bin/rm -fr /tmp/x",
     "git branch -D feature",
     "chown -R a b",
     "gh repo create acme/app --public",
@@ -304,6 +308,9 @@ test("a destructive shell command asks or is denied before the reviewer", async 
   }
   for (const command of [
     "rm -rf /",
+    "rm -r -f /",
+    "rm / -rf",
+    "rm --force -r /",
     "rm -rf ~",
     "git reset --hard",
     "git stash drop",
@@ -985,4 +992,23 @@ test("an unresolvable stage-1 model also falls back to stage 2", async () => {
   assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "allow")
   assert.equal(calls.decisions.length, 1)
   assert.equal(calls.text.length, 1)
+})
+
+test("rm flags are read as tokens, so order and quoting cannot hide a forced delete", () => {
+  const assertEffect = (command, expected) => {
+    const guard = destructiveGuard([command], "")
+    assert.equal(guard?.effect, expected, `${command} -> ${guard?.effect}`)
+  }
+  // Force may be bundled, split, long, or written after the operand.
+  for (const command of ["rm -rf /", "rm -r -f /", "rm / -rf", "rm --force -r /", "/bin/rm -fr /"]) {
+    assertEffect(command, "deny")
+  }
+  for (const command of ["rm -rf ./tmp", "rm -f notes.txt", "rm -r -f ./build", "env X=1 rm -f a.txt"]) {
+    assertEffect(command, "ask")
+  }
+  // Everything after `--` is a path, so `-f` is a file name and not a flag.
+  assertEffect("rm -- -f", undefined)
+  assertEffect("rm -r ./tmp", undefined)
+  // A quoted mention is data, not a command.
+  assertEffect('echo "rm -rf /"', undefined)
 })

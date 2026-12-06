@@ -27,7 +27,7 @@ const CATASTROPHIC_DELETE = [
   /\brm\s+-(?:rf|fr|r\s+-f|f\s+-r)\s+["']?(?:\/|~|\$HOME|\.{1,2})["']?(?=\s|$)/i,
   /\brm\s+-(?:rf|fr)\s+~\/\*/i,
   /\brm\s+-(?:rf|fr)\s+\.git(?=\s|$)/i,
-  /\brm\s+-(?:rf|fr)\s+--no-preserve-root\b/i,
+  /\brm\b[^|;\n]*--no-preserve-root\b/i,
   /\brm\s+-(?:rf|fr)\s+\$[A-Za-z_]\w*\/\*/,
 ]
 /** `rm -rf *` removes everything in the working directory. */
@@ -151,6 +151,40 @@ function segments(command: string): string[] {
     .filter(Boolean)
 }
 
+/** Tokens of one segment, quotes removed; `--` and bundled flags are preserved for the rm check. */
+function words(segment: string): string[] {
+  return (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((word) => word.replace(/^["']|["']$/g, ""))
+}
+
+/** A target whose forced deletion is never recoverable. */
+const RM_ROOTISH = /^(?:\/|\/\*|~|~\/\*|\$HOME|\$HOME\/\*|\$\{HOME\}|\$\{HOME\}\/\*|\.{1,2}\/?|\.git\/?|\$[A-Za-z_]\w*\/\*)$/
+
+/**
+ * `rm` judged from its own tokens, as Codex does: force may be bundled (`-fr`), split
+ * (`-r -f`), long (`--force`) or follow the operand, and everything after `--` is a
+ * path rather than a flag.
+ */
+function rmVerdict(command: string): { effect: "deny" | "ask"; detail: string } | undefined {
+  for (const segment of segments(command)) {
+    const tokens = words(segment)
+    const index = tokens.findIndex((token) => /^(?:.*[\\/])?rm(?:\.exe)?$/.test(token))
+    if (index < 0) continue
+    const args = tokens.slice(index + 1)
+    const end = args.indexOf("--")
+    const flags = end >= 0 ? args.slice(0, end) : args
+    const targets = (end >= 0 ? args.slice(end + 1) : args).filter((arg) => !arg.startsWith("-"))
+    let force = false
+    for (const flag of flags) {
+      if (flag === "--force") force = true
+      else if (/^-[A-Za-z]+$/.test(flag) && flag.includes("f")) force = true
+    }
+    if (!force) continue
+    if (targets.some((target) => RM_ROOTISH.test(target))) return { effect: "deny", detail: segment }
+    return { effect: "ask", detail: segment }
+  }
+  return undefined
+}
+
 function firstMatch(patterns: readonly RegExp[], text: string): string | undefined {
   for (const pattern of patterns) {
     const match = pattern.exec(text)
@@ -196,6 +230,12 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     }
 
     // 1. Hard denies. These are never a legitimate agent action, even when the prompt asks.
+    const rm = rmVerdict(expanded)
+    if (rm?.effect === "deny") {
+      return deny(
+        `Blocked recursive deletion of a system, home, or repository root: "${rm.detail}". This cannot be undone. Switch to 完全访问 to run it deliberately.`,
+      )
+    }
     const catastrophic = firstMatch(CATASTROPHIC_DELETE, expanded)
     if (catastrophic) {
       return deny(
@@ -240,6 +280,9 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     const recursiveDelete = RECURSIVE_WILDCARD_DELETE.exec(expanded)
     if (recursiveDelete) {
       return ask(`"${recursiveDelete[0]}" removes everything in the working directory. Confirm to continue.`)
+    }
+    if (rm?.effect === "ask") {
+      return ask(`A forced delete needs your approval: "${rm.detail}".`)
     }
     if (RECURSIVE_OWNERSHIP.test(expanded)) {
       return ask("A recursive ownership change affects every file below the target. Confirm to continue.")

@@ -34,10 +34,12 @@ broad rule cannot; see below.
 
 ### What `auto` gates
 
-1. **A destructive shell command.** Recoverable destruction asks: `rm -rf *`, `git branch -D`,
+1. **A destructive shell command.** Recoverable destruction asks: any forced `rm` (`rm -f`, `rm -rf`,
+   in any flag order or bundle), `rm -rf *`, `git branch -D`,
    `chown -R`, `find -delete`, `git commit --amend`, `gh repo create`. On Windows so do
    `Remove-Item -Force`, `del /f`, `rd /s /q`, and GUI URL launches (`Start-Process`, `Invoke-Item`,
    `mshta`, `rundll32 url.dll`, `explorer` with a URL). Catastrophic actions are denied: `rm -rf /`,
+   `rm -r -f /` (or `/ -rf`, `--force`),
    `~`, `.git`, `$VAR/*`; `git push --force`, `reset --hard`, `stash drop`; a supervision-bypass
    flag; `curl … | bash`; `sudo`; `mkfs`; `chmod 777`; `gh repo delete`. A few are authorized by
    the latest request (force push, discarding work, a named IaC stack). Wrappers (`sudo`, `env`,
