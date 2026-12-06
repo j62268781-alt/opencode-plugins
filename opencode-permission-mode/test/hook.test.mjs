@@ -1054,3 +1054,24 @@ test("git is read from its tokens, including global flags and quoting", () => {
   assert.equal(effect("git restore --staged src/app.ts"), undefined)
   assert.equal(effect("git reset --hard", "discard my local changes"), undefined)
 })
+
+test("find, chmod and chown are read from their tokens", () => {
+  const effect = (command) => destructiveGuard([command], "")?.effect
+  for (const command of ["find . -delete", "find . -name '*.log' -delete", "find . -exec rm {} +", "find . -execdir shred {} +", "find . -ok rm {} \\;"]) {
+    assert.equal(effect(command), "ask", command)
+  }
+  // A value that happens to be the word `-delete` is a pattern, not an action.
+  assert.equal(effect('find . -name "-delete"'), undefined)
+  assert.equal(effect("find . -exec cat {} +"), undefined)
+
+  for (const command of ["chown -R a b", "chown --recursive a b", "chgrp -R staff src"]) {
+    assert.equal(effect(command), "ask", command)
+  }
+  assert.equal(effect("chown a b"), undefined)
+
+  for (const command of ["chmod 777 x", "chmod -R 777 x", "chmod a+rwx x", "chmod ugo+rwx x"]) {
+    assert.equal(effect(command), "deny", command)
+  }
+  assert.equal(effect("chmod 755 x"), undefined)
+  assert.equal(effect("chmod +x script.sh"), undefined)
+})

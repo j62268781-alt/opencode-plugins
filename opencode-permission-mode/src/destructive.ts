@@ -159,6 +159,61 @@ function words(segment: string): string[] {
 /** A target whose forced deletion is never recoverable. */
 const RM_ROOTISH = /^(?:\/|\/\*|~|~\/\*|\$HOME|\$HOME\/\*|\$\{HOME\}|\$\{HOME\}\/\*|\.{1,2}\/?|\.git\/?|\$[A-Za-z_]\w*\/\*)$/
 
+/** find options whose next token is a value, not an action. */
+const FIND_VALUE_FLAGS = new Set([
+  "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-size", "-newer",
+  "-user", "-group", "-perm", "-maxdepth", "-mindepth", "-printf", "-fprintf", "-mtime", "-atime",
+])
+
+/** A `find` that deletes, judged from its own tokens so `-name "-delete"` is only a pattern. */
+function findVerdict(command: string): string | undefined {
+  for (const segment of segments(command)) {
+    const tokens = words(segment)
+    const at = tokens.findIndex((token) => /^(?:.*[\\/])?find(?:\.exe)?$/.test(token))
+    if (at < 0) continue
+    const args = tokens.slice(at + 1)
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]!.toLowerCase()
+      if (FIND_VALUE_FLAGS.has(arg)) {
+        index += 1
+        continue
+      }
+      if (arg === "-delete") return segment
+      if (arg === "-exec" || arg === "-execdir" || arg === "-ok" || arg === "-okdir") {
+        const next = args[index + 1]?.toLowerCase().replace(/^.*[\\/]/, "")
+        if (next && ["rm", "rmdir", "shred", "unlink"].includes(next)) return segment
+      }
+    }
+  }
+  return undefined
+}
+
+/** `chmod` is world-writable when its mode token is, whatever the flag order. */
+function chmodWorldWritable(command: string): string | undefined {
+  for (const segment of segments(command)) {
+    const tokens = words(segment)
+    const at = tokens.findIndex((token) => /^(?:.*[\\/])?chmod(?:\.exe)?$/.test(token))
+    if (at < 0) continue
+    const mode = tokens.slice(at + 1).find((token) => !token.startsWith("-"))?.toLowerCase()
+    if (!mode) continue
+    if (["777", "666", "0777", "07777", "a+rwx", "a=rwx", "ugo+rwx"].includes(mode) || mode.includes("a+rwx") || mode.includes("ugo+rwx")) {
+      return segment
+    }
+  }
+  return undefined
+}
+
+/** A recursive ownership change, however the flag is spelled. */
+function recursiveOwnership(command: string): string | undefined {
+  for (const segment of segments(command)) {
+    const tokens = words(segment)
+    const at = tokens.findIndex((token) => /^(?:.*[\\/])?ch(?:own|grp)(?:\.exe)?$/.test(token))
+    if (at < 0) continue
+    if (tokens.slice(at + 1).some((token) => /^-[A-Za-z]*R/.test(token) || token === "--recursive")) return segment
+  }
+  return undefined
+}
+
 /**
  * `rm` judged from its own tokens, as Codex does: force may be bundled (`-fr`), split
  * (`-r -f`), long (`--force`) or follow the operand, and everything after `--` is a
@@ -298,7 +353,7 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     if (privilege) {
       return deny(`Blocked a privilege or disk-level command: "${privilege}".`)
     }
-    const worldWritable = firstMatch(WORLD_WRITABLE, expanded)
+    const worldWritable = chmodWorldWritable(expanded) ?? firstMatch(WORLD_WRITABLE, expanded)
     if (worldWritable) {
       return deny(`Blocked making files world-writable: "${worldWritable}".`)
     }
@@ -318,7 +373,7 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     if (urlLaunch) {
       return ask(`A GUI process that opens a URL needs your approval: "${urlLaunch}".`)
     }
-    if (FIND_DELETE.test(expanded)) {
+    if (findVerdict(expanded) || FIND_DELETE.test(expanded)) {
       return ask("A find that deletes files is destructive. Confirm to continue.")
     }
     const recursiveDelete = RECURSIVE_WILDCARD_DELETE.exec(expanded)
@@ -328,7 +383,7 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     if (rm?.effect === "ask") {
       return ask(`A forced delete needs your approval: "${rm.detail}".`)
     }
-    if (RECURSIVE_OWNERSHIP.test(expanded)) {
+    if (recursiveOwnership(expanded) || RECURSIVE_OWNERSHIP.test(expanded)) {
       return ask("A recursive ownership change affects every file below the target. Confirm to continue.")
     }
     if (git?.kind === "branch-delete" || /\bgit\s+branch\s+-D\b/.test(expanded)) {
