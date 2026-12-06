@@ -1012,3 +1012,45 @@ test("rm flags are read as tokens, so order and quoting cannot hide a forced del
   // A quoted mention is data, not a command.
   assertEffect('echo "rm -rf /"', undefined)
 })
+
+test("git is read from its tokens, including global flags and quoting", () => {
+  const effect = (command, prompt = "") => destructiveGuard([command], prompt)?.effect
+  // Force push in any spelling, with git global flags before the subcommand.
+  for (const command of [
+    "git push --force origin main",
+    'git push "--force" origin main',
+    "git -C repo push -f origin main",
+    "git --no-pager push --force-with-lease origin main",
+    "git -c core.pager=cat push --force",
+  ]) {
+    assert.equal(effect(command), "deny", command)
+  }
+  // The prompt can authorize a force push.
+  assert.equal(effect("git push --force origin main", "force push the feature branch"), undefined)
+
+  // Rewriting a commit asks, but a message that mentions amend does not.
+  assert.equal(effect("git commit --amend"), "ask")
+  assert.equal(effect("git -C repo commit --amend --no-edit"), "ask")
+  assert.equal(effect('git commit -m "fix amend handling"'), undefined)
+
+  // Branch deletion asks.
+  assert.equal(effect("git branch -D feature"), "ask")
+  assert.equal(effect("git branch -d merged"), undefined)
+
+  // Discarding work is denied unless the prompt says so.
+  for (const command of [
+    "git reset --hard",
+    'git reset "--hard"',
+    "git -c core.pager=cat reset --hard HEAD~1",
+    "git clean -fdx",
+    "git checkout -- .",
+    "git restore src/app.ts",
+    "git stash drop",
+    "git stash clear",
+  ]) {
+    assert.equal(effect(command), "deny", command)
+  }
+  assert.equal(effect("git clean -n"), undefined)
+  assert.equal(effect("git restore --staged src/app.ts"), undefined)
+  assert.equal(effect("git reset --hard", "discard my local changes"), undefined)
+})

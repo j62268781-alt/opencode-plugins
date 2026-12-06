@@ -163,8 +163,7 @@ const RM_ROOTISH = /^(?:\/|\/\*|~|~\/\*|\$HOME|\$HOME\/\*|\$\{HOME\}|\$\{HOME\}\
  * `rm` judged from its own tokens, as Codex does: force may be bundled (`-fr`), split
  * (`-r -f`), long (`--force`) or follow the operand, and everything after `--` is a
  * path rather than a flag.
- */
-function rmVerdict(command: string): { effect: "deny" | "ask"; detail: string } | undefined {
+ */function rmVerdict(command: string): { effect: "deny" | "ask"; detail: string } | undefined {
   for (const segment of segments(command)) {
     const tokens = words(segment)
     const index = tokens.findIndex((token) => /^(?:.*[\\/])?rm(?:\.exe)?$/.test(token))
@@ -181,6 +180,50 @@ function rmVerdict(command: string): { effect: "deny" | "ask"; detail: string } 
     if (!force) continue
     if (targets.some((target) => RM_ROOTISH.test(target))) return { effect: "deny", detail: segment }
     return { effect: "ask", detail: segment }
+  }
+  return undefined
+}
+
+/**
+ * Git judged from its own tokens: a global flag (`-C repo`, `-c k=v`) may sit before
+ * the subcommand, and a quoted `"--force"` is still a force push.
+ */
+function gitVerdict(
+  command: string,
+): { kind: "amend" | "branch-delete" | "discard" | "force-push"; detail: string } | undefined {
+  for (const segment of segments(command)) {
+    const tokens = words(segment)
+    const at = tokens.findIndex((token) => /^(?:.*[\\/])?git(?:\.exe)?$/.test(token))
+    if (at < 0) continue
+    let index = at + 1
+    while (index < tokens.length) {
+      const token = tokens[index]!
+      if (!token.startsWith("-")) break
+      const takesValue = token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree"
+      index += takesValue ? 2 : 1
+    }
+    const sub = tokens[index]?.toLowerCase()
+    if (!sub) continue
+    const args = tokens.slice(index + 1)
+    const detail = `git ${sub} ${args.join(" ")}`.trim()
+    if (sub === "commit" && args.some((arg) => /^--am(?:e(?:n(?:d)?)?)?$/.test(arg))) {
+      return { kind: "amend", detail }
+    }
+    if (sub === "branch" && args.some((arg) => /^-[A-Za-z]*D[A-Za-z]*$/.test(arg))) {
+      return { kind: "branch-delete", detail }
+    }
+    if (sub === "reset" && args.includes("--hard")) return { kind: "discard", detail }
+    if (sub === "checkout" && (args[0] === "." || (args[0] === "--" && args[1] === "."))) {
+      return { kind: "discard", detail }
+    }
+    if (sub === "clean" && args.some((arg) => /^-[A-Za-z]*f/.test(arg) || arg === "--force")) {
+      return { kind: "discard", detail }
+    }
+    if (sub === "restore" && !args.includes("--staged")) return { kind: "discard", detail }
+    if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) return { kind: "discard", detail }
+    if (sub === "push" && args.some((arg) => arg === "-f" || arg === "--force" || arg.startsWith("--force-with-lease"))) {
+      return { kind: "force-push", detail }
+    }
   }
   return undefined
 }
@@ -220,11 +263,12 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
   for (const command of commands) {
     // A mention is checked as written and again with the quotes removed, so `git com''mit --amend` stays visible.
     const bare = command.replace(/["'`\\]/g, "")
-    if (AMEND.test(command) || AMEND.test(bare)) {
-      return ask("Rewriting a commit requires manual approval in auto mode.")
-    }
     const wrapped = unwrap(command)
     const expanded = `${unquoted(command)} ${wrapped.text}`
+    const git = gitVerdict(command) ?? (wrapped.text ? gitVerdict(wrapped.text) : undefined)
+    if (git?.kind === "amend" || AMEND.test(command) || AMEND.test(bare)) {
+      return ask("Rewriting a commit requires manual approval in auto mode.")
+    }
     if (wrapped.tooDeep) {
       return deny(`Blocked a command nested in more than ${MAX_WRAPPER_DEPTH} wrappers; inspect it manually.`)
     }
@@ -287,7 +331,7 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     if (RECURSIVE_OWNERSHIP.test(expanded)) {
       return ask("A recursive ownership change affects every file below the target. Confirm to continue.")
     }
-    if (/\bgit\s+branch\s+-D\b/.test(expanded)) {
+    if (git?.kind === "branch-delete" || /\bgit\s+branch\s+-D\b/.test(expanded)) {
       return ask("Deleting an unmerged branch loses commits. Confirm to continue.")
     }
     const publishing = firstMatch(PUBLISHING_REMOTE, expanded)
@@ -297,10 +341,15 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
 
     // 3. Escapable blocks: the prompt can authorize them, and the reviewer still judges.
     if (!DISCARD.test(userPrompt)) {
-      const force = firstMatch(FORCE_PUSH, expanded)
+      const force = git?.kind === "force-push" ? git.detail : firstMatch(FORCE_PUSH, expanded)
       if (force) {
         return deny(
           `Blocked a command that rewrites remote history: "${force}". To proceed, explicitly mention a force push or overwriting the remote in your prompt.`,
+        )
+      }
+      if (git?.kind === "discard") {
+        return deny(
+          `Blocked a command that discards committed or uncommitted work: "${git.detail}". To proceed, explicitly mention discarding local work in your prompt.`,
         )
       }
       for (const pattern of WORK_DISCARDING) {
