@@ -4,6 +4,7 @@ import { rulesFor } from "./presets.js"
 import { CHAT_REVIEW_POLICY, REVIEW_POLICY, STAGE1_SUFFIX, STAGE2_SUFFIX } from "./prompts.js"
 import { hasSpecificAllow } from "./allow.js"
 import { isTrustedCommand, memoryEntry, trustedCommands } from "./trusted.js"
+import { matchRule, prefixRules, severity, type RuleMatch } from "./rules.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isProtectedWrite, resolve } from "./paths.js"
 import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace, writesProtectedPath } from "./shell.js"
@@ -67,6 +68,8 @@ export default Plugin.define({
     const reviewConfig = reviewerSettings(ctx.options)
     // A user allowlist for shell commands the reviewer would otherwise judge.
     const trusted = trustedCommands(ctx.options)
+    // Prefix rules with a decision, most restrictive wins.
+    const rules = prefixRules(ctx.options)
     // `"debug": true` writes the decision path to the server log, so a surprising
     // ask or deny can be explained without reading the source.
     const debug = (ctx.options as Record<string, unknown> | undefined)?.debug === true
@@ -263,6 +266,25 @@ export default Plugin.define({
           return
         }
         if (reviewDestructive) trace("review: destructive", { message: guard.message })
+        // Configured prefix rules: most restrictive wins. A forbid is final; an
+        // allow still cannot cross the boundary checks below.
+        const ruleWorst = resources.reduce<RuleMatch | undefined>((worst, resource) => {
+          const match = matchRule(resource, rules)
+          if (!match) return worst
+          return !worst || severity(match.decision) > severity(worst.decision) ? match : worst
+        }, undefined)
+        if (ruleWorst?.decision === "forbid") {
+          const blocked = recordBlock(state(), fingerprint)
+          const reason = shouldFallback(blocked)
+          if (reason) {
+            handOver(reason, blocked, fingerprint, ruleWorst.prefix)
+            return
+          }
+          denial.set(sessionID, blocked)
+          event.effect = "deny"
+          event.message = `Blocked by a configured rule: "${ruleWorst.prefix}".`
+          return
+        }
         // A shell command that writes outside the workspace is a boundary write.
         const outsideWrite = resources.map((resource) => writesOutsideWorkspace(root, resource)).find(Boolean)
         if (outsideWrite) {
@@ -272,6 +294,17 @@ export default Plugin.define({
         const protectedShell =
           !reviewConfig.classifyAllShell &&
           resources.some((resource) => writesProtectedPath(root, resource) !== undefined)
+        // A rule can force a human decision, or skip the reviewer; the boundary
+        // checks above already returned, so an allow cannot cross them.
+        if (ruleWorst?.decision === "prompt-user") {
+          ask(`A configured rule requires your approval: "${ruleWorst.prefix}".`)
+          return
+        }
+        if (ruleWorst?.decision === "allow" && !reviewConfig.classifyAllShell && !reviewDestructive && !protectedShell) {
+          trace("allow: configured rule", { prefix: ruleWorst.prefix })
+          allow(fingerprint)
+          return
+        }
         // A trusted command skips the reviewer, but never a guard: destructive
         // actions, protected writes and outside writes are decided above.
         if (

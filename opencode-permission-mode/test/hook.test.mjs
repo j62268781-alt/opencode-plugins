@@ -1144,3 +1144,20 @@ test("a once reply remembers nothing", async () => {
   const second = await outcome(hook, "shell", ["node app.js"])
   assert.equal(second.effect, "ask")
 })
+
+test("a configured allow rule skips the reviewer, and forbid wins", async () => {
+  const { hook, calls } = await setup("auto", {
+    options: {
+      autoMode: {
+        rules: [
+          { prefix: ["node", "app.js"], decision: "allow" },
+          { prefix: ["git", "push"], decision: "prompt-user" },
+          { prefix: ["terraform", "destroy"], decision: "forbid" },
+        ],
+      },
+    },
+  })
+  assert.equal(await reviewed(hook, calls, "shell", ["node app.js"]), "allow")
+  assert.equal((await outcome(hook, "shell", ["git push origin main"])).effect, "ask")
+  assert.equal((await outcome(hook, "shell", ["terraform destroy"])).effect, "deny")
+})
