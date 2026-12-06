@@ -875,3 +875,32 @@ test("an edit whose symlink escapes the workspace asks", async () => {
     fs.rmSync(base, { recursive: true, force: true })
   }
 })
+
+test("debug mode writes the decision path to the log", async () => {
+  const lines = []
+  const original = console.error
+  console.error = (...args) => lines.push(args.join(" "))
+  try {
+    const { hook } = await setup("auto", { options: { debug: true } })
+    await outcome(hook, "shell", ["echo hi"], "allow")
+    const { hook: second } = await setup("auto", { options: { debug: true } })
+    await outcome(second, "shell", ["node app.js"], "allow")
+  } finally {
+    console.error = original
+  }
+  assert.ok(lines.some((line) => line.includes("[permission-mode] allow: read-only shell")), lines.join("\n"))
+  assert.ok(lines.some((line) => line.includes("[permission-mode] review: shell")), lines.join("\n"))
+})
+
+test("the decision path stays out of the log unless debug is on", async () => {
+  const lines = []
+  const original = console.error
+  console.error = (...args) => lines.push(args.join(" "))
+  try {
+    const { hook } = await setup("auto")
+    await outcome(hook, "shell", ["echo hi"], "allow")
+  } finally {
+    console.error = original
+  }
+  assert.equal(lines.filter((line) => line.includes("[permission-mode]")).length, 0)
+})

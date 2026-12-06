@@ -112,6 +112,9 @@ Configure the classifier in an `autoMode` block and the models in `reviewer`:
 - `autoMode.classifier.timeouts.{stage1Ms,stage2Ms}` set the two deadlines (10 s / 30 s). A
   `reviewer.timeoutMs` still works as the stage-2 fallback.
 - `reviewer.guardian` is the deprecated alias for `autoMode` when the new block is absent.
+- `debug: true` writes the decision path (`evaluate`, the branch taken, the reviewer models, the
+  provider error behind an unavailable review) to the server log with a `[permission-mode]` prefix.
+  Run `opencode --print-logs --log-level debug` to see it. Nothing is written unless it is on.
 
 ```jsonc
 "autoMode": {

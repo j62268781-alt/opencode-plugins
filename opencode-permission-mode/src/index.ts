@@ -64,6 +64,12 @@ export default Plugin.define({
   async setup(ctx) {
     // User-owned options only. Workspace config must never be able to widen these lists.
     const reviewConfig = reviewerSettings(ctx.options)
+    // `"debug": true` writes the decision path to the server log, so a surprising
+    // ask or deny can be explained without reading the source.
+    const debug = (ctx.options as Record<string, unknown> | undefined)?.debug === true
+    const trace = (message: string, data?: unknown) => {
+      if (debug) console.error(`[permission-mode] ${message}${data === undefined ? "" : ` ${safe(data)}`}`)
+    }
 
     const modes = new Map<string, PermissionMode>()
     const denial = new Map<string, DenialState>()
@@ -144,6 +150,7 @@ export default Plugin.define({
       const session = await ctx.session.get({ sessionID }).catch(() => undefined)
       const root = ctx.location.directory
       const resources = event.resources
+      trace("evaluate", { action: event.action, resources, effect: event.effect, agent: event.agent })
 
       if (event.effect === "deny") return
 
@@ -205,6 +212,7 @@ export default Plugin.define({
         !amend &&
         !(isShell && reviewConfig.classifyAllShell)
       ) {
+        trace("allow: concrete allow rule")
         allow(fingerprint)
         return
       }
@@ -215,13 +223,16 @@ export default Plugin.define({
           return
         }
         if (!protectedEdit) {
+          trace("allow: edit inside the workspace")
           allow(fingerprint)
           return
         }
+        trace("review: protected write", { targets: editTargets })
         // A protected write falls through to the reviewer.
       } else if (isShell) {
         // Read-only commands pass unless `classifyAllShell` forces them through.
         if (!reviewConfig.classifyAllShell && resources.length > 0 && resources.every(isReadOnlyCommand)) {
+          trace("allow: read-only shell")
           allow(fingerprint)
           return
         }
@@ -252,9 +263,11 @@ export default Plugin.define({
           !reviewConfig.classifyAllShell &&
           resources.some((resource) => writesProtectedPath(root, resource) !== undefined)
         if (!reviewConfig.classifyAllShell && !protectedShell && !resources.some((resource) => runsUnknownScript(resource))) {
+          trace("allow: shell without a script or protected write")
           allow(fingerprint)
           return
         }
+        trace("review: shell", { protectedShell, resources })
         // A script, a protected write or classifyAllShell falls through to the reviewer.
       } else {
         allow(fingerprint)
@@ -417,10 +430,12 @@ export default Plugin.define({
           : /not a (?:decision|chat) model/i.test(String(error))
             ? `${String(error)}; set reviewer.chat to a chat model, or reviewer.decision to a System One model listed by /api/model?types=decision`
             : `error: ${String(error)}`
+        trace("reviewer unavailable", detail)
         unavailable(detail)
       }
 
       let first: "allow" | "deny" | undefined
+      trace("reviewer models", { stage1: stage1Model, stage2: stage2Model })
       try {
         first = await decideStage1(stage1Model)
       } catch (error) {
@@ -448,9 +463,11 @@ export default Plugin.define({
       }
 
       if (first === undefined) {
+        trace("reviewer: no verdict from stage 1")
         unavailable("the first pass produced no valid verdict")
         return
       }
+      trace("reviewer verdict", { stage1: first })
       if (first === "allow") {
         allow(fingerprint)
         return
