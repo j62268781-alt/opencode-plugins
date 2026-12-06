@@ -5,6 +5,7 @@ import { CHAT_REVIEW_POLICY, REVIEW_POLICY, STAGE1_SUFFIX, STAGE2_SUFFIX } from 
 import { hasSpecificAllow } from "./allow.js"
 import { isTrustedCommand, memoryEntry, trustedCommands } from "./trusted.js"
 import { matchRule, prefixRules, severity, type RuleMatch } from "./rules.js"
+import { isRoutineCommand } from "./routine.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isProtectedWrite, resolve } from "./paths.js"
 import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace, writesProtectedPath } from "./shell.js"
@@ -294,8 +295,20 @@ export default Plugin.define({
         const protectedShell =
           !reviewConfig.classifyAllShell &&
           resources.some((resource) => writesProtectedPath(root, resource) !== undefined)
-        // A rule can force a human decision, or skip the reviewer; the boundary
-        // checks above already returned, so an allow cannot cross them.
+        // Routine test and build commands (a fixed script-name list) skip the
+        // reviewer; `npm run deploy` and arbitrary scripts still reach it.
+        if (
+          reviewConfig.allowRoutine &&
+          !reviewConfig.classifyAllShell &&
+          !reviewDestructive &&
+          !protectedShell &&
+          resources.length > 0 &&
+          resources.every(isRoutineCommand)
+        ) {
+          trace("allow: routine test/build", { resources })
+          allow(fingerprint)
+          return
+        }
         if (ruleWorst?.decision === "prompt-user") {
           ask(`A configured rule requires your approval: "${ruleWorst.prefix}".`)
           return

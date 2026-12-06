@@ -143,6 +143,11 @@ Configure the classifier in an `autoMode` block and the models in `reviewer`:
   Whole words only, the most restrictive of the matching rules wins, and `allow` is dropped when its
   prefix is a bare interpreter (`python`, `npm`, `rm`). `trusted` is the allow-only shorthand, so the
   two forms can be mixed.
+- `autoMode.allowRoutine` (on by default) runs the standard test and build commands without a review:
+  `npm test`, `npm run test|lint|build|typecheck|check`, the `pnpm`/`yarn`/`bun` equivalents,
+  `pytest`, `python -m pytest`, `cargo test|check|build`, `go test`, `tsc`. A script name outside
+  that set (`npm run deploy`, `bun run start`) still reaches the reviewer, and `allowRoutine: false`
+  turns the list off.
 - `autoMode.classifier.timeouts.{stage1Ms,stage2Ms}` set the two deadlines (10 s / 30 s). They are the
   only place a timeout is read from; numbers are milliseconds, and `"10s"` is accepted too.
 - `debug: true` writes the decision path (`evaluate`, the branch taken, the reviewer models, the
@@ -271,6 +276,7 @@ config — a repository must not be able to widen them.
 | `autoMode.environment` | string[] | `[]` | Trusted destinations (hosts, registries, paths); anything else is a potential exfiltration target. |
 | `autoMode.trusted` | string[] | `[]` | Command prefixes that skip the reviewer, e.g. `"python scripts/build.py"` or `"npm test"`. A bare interpreter (`python`, `npm`, `rm`) is dropped, and destructive actions, protected writes and outside writes are still decided first. |
 | `autoMode.rules` | `{ prefix: string[], decision }[]` | `[]` | Prefix rules with `allow`, `prompt-user` or `forbid`; the most restrictive match wins. `trusted` is the allow-only shorthand. A rule never crosses a forbidden action, a protected write or an outside write. |
+| `autoMode.allowRoutine` | boolean | `true` | Allow the fixed routine set (`npm test`, `npm run test\|lint\|build\|typecheck\|check`, `pytest`, `cargo test\|check\|build`, `go test`, `tsc`) without a review. An arbitrary script name (`npm run deploy`) still reaches the reviewer. |
 | `autoMode.policy` | `strict \| balanced \| permissive` | — | A named preset for the reviewer's block lists, merged under your own hints. `strict` blocks writes, installs and network; `balanced` blocks force push, history rewrite, recursive deletion, privilege and installs; `permissive` blocks only infrastructure destruction and publishing. |
 | `autoMode.classifyAllShell` | boolean | `false` | Send every shell command to the reviewer, read-only ones included. |
 | `autoMode.classifier.timeouts.stage1Ms` | ms or `"10s"`, ≥ 100 | `10000` | Stage-1 deadline. |

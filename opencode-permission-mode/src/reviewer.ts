@@ -30,6 +30,8 @@ export interface ReviewerSettings {
   readonly guardian: GuardianPolicy
   /** Route every shell command through the reviewer, including read-only ones. */
   readonly classifyAllShell: boolean
+  /** Allow routine test/build commands (`npm test`, `npm run build`, `pytest`) without a review. */
+  readonly allowRoutine: boolean
 }
 
 export interface ReviewContext {
@@ -236,6 +238,8 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
     hints: nonEmptyString(configured.hints)?.slice(0, MAX_HINT_LENGTH) ?? "",
     guardian: mergeGuardian(guardianPolicy(autoMode?.hints, autoMode?.environment), policyPreset(autoMode?.policy)),
     classifyAllShell: autoMode?.classifyAllShell === true,
+    // On unless the user turns it off; a project script name is still checked.
+    allowRoutine: autoMode?.allowRoutine !== false,
   }
 }
 

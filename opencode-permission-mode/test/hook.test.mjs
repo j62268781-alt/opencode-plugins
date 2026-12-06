@@ -270,11 +270,10 @@ test("plain shell commands are allowed without a model", async () => {
 test("running a script is the only shell case that reaches the reviewer", async () => {
   const { hook, calls } = await setup()
   for (const command of [
-    "npm test",
-    "npm run build",
+    "npm run deploy",
+    "npm run clean",
     "npx eslint .",
-    "cargo build",
-    "pytest",
+    "cargo clippy",
     "node app.js",
     "node -e 1",
     'bash -c "ls"',
@@ -1160,4 +1159,19 @@ test("a configured allow rule skips the reviewer, and forbid wins", async () => 
   assert.equal(await reviewed(hook, calls, "shell", ["node app.js"]), "allow")
   assert.equal((await outcome(hook, "shell", ["git push origin main"])).effect, "ask")
   assert.equal((await outcome(hook, "shell", ["terraform destroy"])).effect, "deny")
+})
+
+test("routine test commands skip the reviewer, arbitrary scripts do not", async () => {
+  const { hook, calls } = await setup("auto")
+  for (const command of ["npm test", "npm run build", "python -m pytest", "cargo test"]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "allow", command)
+  }
+  for (const command of ["npm run deploy", "bun run start", "make release"]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
+  }
+  // The switch and classifyAllShell both keep the review.
+  const off = await setup("auto", { options: { autoMode: { allowRoutine: false } } })
+  assert.equal(await reviewed(off.hook, off.calls, "shell", ["npm test"]), "reviewer")
+  const strict = await setup("auto", { options: { autoMode: { classifyAllShell: true } } })
+  assert.equal(await reviewed(strict.hook, strict.calls, "shell", ["npm test"]), "reviewer")
 })
