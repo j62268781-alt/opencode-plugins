@@ -104,16 +104,24 @@ const READ_ONLY = new Set([
   // `sort` and `where` are GNU sort and where.exe in Bash and Sort-Object and Where-Object in PowerShell;
   // a script block for either needs braces, which never reach this list.
   "select",
+  "get-alias",
   "get-childitem",
   "get-content",
+  "get-culture",
+  "get-date",
   "get-filehash",
+  "get-help",
   "get-history",
+  "get-host",
   "get-item",
   "get-itemproperty",
   "get-itempropertyvalue",
   "get-location",
   "get-member",
+  "get-module",
   "get-process",
+  "get-psdrive",
+  "get-random",
   "get-command",
   "import-csv",
   "join-path",
@@ -136,6 +144,7 @@ const READ_ONLY = new Set([
   "format-table",
   "format-wide",
   "group-object",
+  "foreach-object",
   "select-object",
   "select-string",
   "sort-object",
@@ -328,7 +337,8 @@ function isReadOnlyTokens(tokens: string[] | undefined): boolean {
   if (!tokens || tokens.length === 0) return false
   // A leading `//` or `\\` is a network share, which is a network request.
   if (tokens.some((token) => token.startsWith("//") || token.startsWith("\\\\"))) return false
-  const root = tokens[0]!.toLowerCase()
+  // The wrapper suffix does not change which program runs: `where.exe node`.
+  const root = tokens[0]!.toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, "")
   const args = tokens.slice(1)
   if (root === "git") return readOnlyGit(args)
   if (!READ_ONLY.has(root) && !(process.platform === "win32" && WINDOWS_ONLY.has(root))) return false
@@ -338,7 +348,189 @@ function isReadOnlyTokens(tokens: string[] | undefined): boolean {
   return !hasSideEffect(root, args.filter((arg) => arg.startsWith("-")))
 }
 
+const MAX_BLOCK_DEPTH = 8
+
+/** A statement that invokes nothing: a comparison, member access, cast or literal. */
+const EXPRESSION = /^[$\w.\-+*?,:\[\]\\/'"\s|&]+$/
+
+/** Index of the `}` closing the `{` at `start`, or -1. */
+function closingBrace(text: string, start: number): number {
+  let depth = 0
+  let quote = ""
+  for (let index = start; index < text.length; index++) {
+    const char = text[index]!
+    if (quote) {
+      if (char === quote) {
+        // `''` inside a single-quoted string is an escaped quote.
+        if (quote === "'" && text[index + 1] === "'") index++
+        else quote = ""
+      }
+      continue
+    }
+    if (char === "'" || char === '"') quote = char
+    else if (char === "`") index++
+    else if (char === "{") depth++
+    else if (char === "}" && --depth === 0) return index
+  }
+  return -1
+}
+
+/**
+ * Statements of a script-block body, split on `;`, `|`, `&&`, `||` and newlines.
+ * Undefined for the call operator `& $exe`, whose target is not a plain command.
+ */
+function blockStatements(text: string): string[] | undefined {
+  const out: string[] = []
+  let current = ""
+  let quote = ""
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!
+    if (quote) {
+      current += char
+      if (char === quote) quote = ""
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      current += char
+      continue
+    }
+    if (char === "|" || char === ";" || char === "\n" || char === "\r") {
+      out.push(current)
+      current = ""
+      if (char === "|" && text[index + 1] === "|") index++
+      continue
+    }
+    if (char === "&") {
+      // `2>&1` merges streams; a lone `&` runs whatever the next token names.
+      if (text[index - 1] === ">") current += char
+      else if (text[index + 1] === "&") {
+        out.push(current)
+        current = ""
+        index++
+      } else return undefined
+      continue
+    }
+    current += char
+  }
+  if (quote) return undefined
+  out.push(current)
+  return out
+}
+
+/** A block statement runs a command when it starts with a name; otherwise it is an expression. */
+function statementIsReadOnly(statement: string): boolean {
+  const text = statement.trim()
+  if (!text) return true
+  if (/^[A-Za-z_\\/.]/.test(text)) return isReadOnlyTokens(words(text))
+  // `=`, `(`, `{` and `@` would turn an expression into a command or an assignment.
+  return EXPRESSION.test(text)
+}
+
+/** Text outside the nested blocks, or undefined when a nested block is not read-only. */
+function flattenBlock(body: string, depth: number): string | undefined {
+  if (depth > MAX_BLOCK_DEPTH) return undefined
+  let out = ""
+  let quote = ""
+  for (let index = 0; index < body.length; index++) {
+    const char = body[index]!
+    if (quote) {
+      out += char
+      if (char === quote) quote = ""
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      out += char
+      continue
+    }
+    if (char === "{") {
+      const end = closingBrace(body, index)
+      if (end < 0) return undefined
+      if (flattenBlock(body.slice(index + 1, end), depth + 1) === undefined) return undefined
+      out += " "
+      index = end
+      continue
+    }
+    if (char === "}") return undefined
+    out += char
+  }
+  return out
+}
+
+function blockIsReadOnly(body: string): boolean {
+  const flat = flattenBlock(body, 1)
+  if (flat === undefined) return false
+  const statements = blockStatements(flat)
+  return statements !== undefined && statements.every(statementIsReadOnly)
+}
+
+/** The command with its script blocks checked and removed, or undefined when one is not read-only. */
+function withoutBlocks(command: string): string | undefined {
+  let out = ""
+  let quote = ""
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index]!
+    if (quote) {
+      out += char
+      if (char === quote) quote = ""
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      out += char
+      continue
+    }
+    if (char === "{") {
+      const end = closingBrace(command, index)
+      if (end < 0) return undefined
+      if (!blockIsReadOnly(command.slice(index + 1, end))) return undefined
+      out += " "
+      index = end
+      continue
+    }
+    if (char === "}") return undefined
+    out += char
+  }
+  return out
+}
+
+/** Every script-block body in a command, nested blocks included. */
+function blockBodies(text: string, depth = 1): string[] {
+  const out: string[] = []
+  if (depth > MAX_BLOCK_DEPTH) return out
+  let quote = ""
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!
+    if (quote) {
+      if (char === quote) quote = ""
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      continue
+    }
+    if (char !== "{") continue
+    const end = closingBrace(text, index)
+    if (end < 0) break
+    const body = text.slice(index + 1, end)
+    const flat = flattenBlock(body, depth)
+    if (flat !== undefined) out.push(flat)
+    out.push(...blockBodies(body, depth + 1))
+    index = end
+  }
+  return out
+}
+
 export function isReadOnlyCommand(command: string): boolean {
+  // A PowerShell script block is checked statement by statement; `{}` never
+  // reaches the plain tokenizer because their meaning is not a word boundary.
+  if (command.includes("{")) {
+    const flat = withoutBlocks(command)
+    if (flat === undefined) return false
+    const statements = blockStatements(flat)
+    return statements !== undefined && statements.some((s) => s.trim() !== "") && statements.every(statementIsReadOnly)
+  }
   const commands = parsedCommands(command)
   if (commands) return commands.every((cmd) => isReadOnlyTokens(literalTokens(cmd)))
   return isReadOnlyTokens(words(command))
@@ -453,7 +645,10 @@ function writeTargetsFromText(command: string): string[] {
 
 function writeTargets(command: string): string[] {
   const commands = parsedCommands(command)
-  return commands ? writeTargetsFromCommands(commands) : writeTargetsFromText(command)
+  const targets = commands ? writeTargetsFromCommands(commands) : writeTargetsFromText(command)
+  // A script block's writer is also a write target; blocks are not part of the AST scan above.
+  for (const body of blockBodies(command)) targets.push(...writeTargetsFromText(body))
+  return targets
 }
 
 function expandHome(target: string): string {
@@ -533,6 +728,17 @@ function commandTokens(cmd: Command): string[] {
 }
 
 export function runsUnknownScript(command: string): boolean {
+  // A script block can run a command even when the pipeline around it is plain.
+  for (const body of blockBodies(command)) {
+    const statements = blockStatements(body)
+    if (!statements) return true
+    for (const statement of statements) {
+      const text = statement.trim()
+      if (!text || !/^[A-Za-z_\\/.]/.test(text)) continue
+      if (/^[.][\\/]/.test(text)) return true
+      if (isUnknownScriptTokens(text.split(/\s+/).filter(Boolean))) return true
+    }
+  }
   const commands = parsedCommands(command)
   if (commands) {
     return commands.some((cmd) => {

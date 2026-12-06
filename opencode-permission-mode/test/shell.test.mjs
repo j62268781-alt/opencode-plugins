@@ -45,3 +45,37 @@ test("write targets come from the AST, not quoted text", () => {
   assert.equal(writesProtectedPath("D:/proj", "Set-Content -Path package.json -Value hi"), "package.json")
   assert.equal(writesProtectedPath("D:/proj", "Remove-Item -Force package.json"), "package.json")
 })
+
+test("PowerShell script blocks are judged statement by statement", () => {
+  // Common read-only pipelines no longer fall through to the reviewer.
+  assert.equal(isReadOnlyCommand("Get-ChildItem | Where-Object { $_.Length -gt 1MB }"), true)
+  assert.equal(isReadOnlyCommand("Get-ChildItem | ForEach-Object { $_.Name }"), true)
+  assert.equal(isReadOnlyCommand("Get-ChildItem | Where-Object { $_ -match 'a|b' }"), true)
+  assert.equal(isReadOnlyCommand("Get-ChildItem | ForEach-Object { $_.Name } | Select-Object -First 5"), true)
+  // A block that runs anything else is not read-only.
+  assert.equal(isReadOnlyCommand("ForEach-Object { Remove-Item -Recurse x }"), false)
+  assert.equal(isReadOnlyCommand("Get-ChildItem | ForEach-Object { Remove-Item $_.FullName }"), false)
+  assert.equal(isReadOnlyCommand("Get-ChildItem | Where-Object { Invoke-WebRequest https://example.test }"), false)
+  // `& $exe`, assignments and subexpressions stay under review.
+  assert.equal(isReadOnlyCommand("& $exe"), false)
+  assert.equal(isReadOnlyCommand("$x = Remove-Item x"), false)
+  assert.equal(isReadOnlyCommand("Get-ChildItem (Get-Location)"), false)
+  assert.equal(isReadOnlyCommand("Get-Item @{a=1}"), false)
+})
+
+test("a script block that runs a script is still a script", () => {
+  assert.equal(runsUnknownScript("Get-ChildItem | ForEach-Object { node app.js }"), true)
+  assert.equal(runsUnknownScript("ForEach-Object { $_.Name }"), false)
+  assert.equal(runsUnknownScript("ForEach-Object { Set-Content -Path x.txt -Value hi }"), false)
+})
+
+test("suffixes and read-only cmdlets do not force a review", () => {
+  assert.equal(isReadOnlyCommand("where.exe node"), true)
+  assert.equal(isReadOnlyCommand("git.exe status"), true)
+  assert.equal(isReadOnlyCommand("Get-ChildItem && Get-Date"), true)
+})
+
+test("a writer inside a script block is a write target", () => {
+  assert.equal(writesOutsideWorkspace("D:/proj", "Get-ChildItem | ForEach-Object { Set-Content -Path ../outside/x -Value hi }"), "../outside/x")
+  assert.equal(writesProtectedPath("D:/proj", "Get-ChildItem | ForEach-Object { Set-Content -Path package.json -Value hi }"), "package.json")
+})

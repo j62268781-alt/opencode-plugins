@@ -71,6 +71,12 @@ rejecting leaves the counters as they are.
   for both. A command is only read-only when every parsed command is literal and no redirect
   writes a file; a dynamic word (`$cmd`, `$(...)`) or a non-harmless redirect falls through to the
   normal gate instead of being proven safe.
+- PowerShell script blocks are the exception to that tokenizer: `{ ... }` is read statement by
+  statement, so `Get-ChildItem | Where-Object { $_.Length -gt 1MB }` is read-only while
+  `ForEach-Object { Remove-Item x }` is not. Writer commands inside a block are still collected as
+  write targets. Assignments (`$x = ...`), the call operator (`& $exe`), subexpressions and
+  here-strings still go to the reviewer, and there is no PowerShell AST: a complex block that the
+  statement check cannot read is reviewed, never allowed.
 - OpenCode V2 has no `lsp` / `todo` permission action.
 - Over-broad allow rules are not honored as bypasses: tool-level or interpreter-wildcard
   Bash/Monitor, any Agent, and any Skill allow are treated as broad. Concrete rules do bypass.
