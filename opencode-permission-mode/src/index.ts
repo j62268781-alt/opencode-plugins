@@ -294,8 +294,8 @@ export default Plugin.define({
       }
       // Jev (decision) is the fast first pass when configured; chat or the session
       // model is the stage-2 review that can produce a reason.
-      const stage1Model = reviewConfig.decision ?? reviewConfig.chat ?? sessionModel
-      const stage2Model = reviewConfig.chat ?? sessionModel ?? reviewConfig.decision
+      const stage1Model = reviewConfig.stage1 ?? reviewConfig.stage2 ?? sessionModel
+      const stage2Model = reviewConfig.stage2 ?? sessionModel ?? reviewConfig.stage1
       if (!stage1Model) {
         unavailable("no model available")
         return
@@ -329,7 +329,11 @@ export default Plugin.define({
           entry.providerID === reviewerModel.providerID &&
           (entry.modelID === reviewerModel.id || entry.id === reviewerModel.id),
         )
-        const backend = info?.type === "decision" ? "decision" : "chat"
+        const backend = reviewerModel.backend === "chat"
+          ? "chat"
+          : info?.type === "decision"
+            ? "decision"
+            : "chat"
         const route: ReviewRoute = {
           backend,
           // Stage 1 takes the cheapest variant; stage 2 takes the configured effort.
@@ -436,7 +440,7 @@ export default Plugin.define({
         const detail = error instanceof ReviewTimeoutError
           ? "timed out"
           : /not a (?:decision|chat) model/i.test(String(error))
-            ? `${String(error)}; set reviewer.chat to a chat model, or reviewer.decision to a System One model listed by /api/model?types=decision`
+            ? `${String(error)}; set reviewer.stage2 to a chat model, or reviewer.stage1 to a System One model listed by /api/model?types=decision`
             : `error: ${String(error)}`
         trace("reviewer unavailable", detail)
         unavailable(detail)

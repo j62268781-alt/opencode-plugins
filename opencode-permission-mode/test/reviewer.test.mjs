@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+  isSystemOneModel,
   parseReviewResult,
   preferLowReasoning,
   reviewInstructions,
@@ -83,15 +84,15 @@ test("stage-2 results parse JSON, labelled text and plain words", () => {
 test("reviewer accepts chat, decision, reasoning effort and provider names", () => {
   const settings = reviewerSettings({
     reviewer: {
-      chat: chatConfig,
-      decision: decisionConfig,
+      stage2: chatConfig,
+      stage1: decisionConfig,
       contextTurns: 3,
       hints: "  prefer staging  ",
       reasoningEffort: " LOW ",
     },
   })
-  assert.deepEqual(settings.chat, chat)
-  assert.deepEqual(settings.decision, decision)
+  assert.deepEqual(settings.stage2, chat)
+  assert.deepEqual(settings.stage1, decision)
   assert.equal(settings.contextTurns, 3)
   assert.equal(settings.hints, "prefer staging")
   assert.equal(settings.reasoningEffort, "low")
@@ -105,8 +106,8 @@ test("old top-level reviewer keys are ignored", () => {
     reviewContextTurns: 8,
     reviewerHints: "old",
   })
-  assert.equal(settings.chat, undefined)
-  assert.equal(settings.decision, undefined)
+  assert.equal(settings.stage2, undefined)
+  assert.equal(settings.stage1, undefined)
   assert.equal(settings.timeoutMs, 30_000)
   assert.equal(settings.contextTurns, 5)
   assert.equal(settings.hints, "")
@@ -114,11 +115,11 @@ test("old top-level reviewer keys are ignored", () => {
 
 test("one review call prefers decision, then chat, then the session model", () => {
   assert.deepEqual(
-    reviewModelFor(reviewerSettings({ reviewer: { chat: chatConfig, decision: decisionConfig } }), session),
+    reviewModelFor(reviewerSettings({ reviewer: { stage2: chatConfig, stage1: decisionConfig } }), session),
     decision,
   )
-  assert.deepEqual(reviewModelFor(reviewerSettings({ reviewer: { chat: chatConfig } }), session), chat)
-  assert.deepEqual(reviewModelFor(reviewerSettings({ reviewer: { decision: decisionConfig } }), session), decision)
+  assert.deepEqual(reviewModelFor(reviewerSettings({ reviewer: { stage2: chatConfig } }), session), chat)
+  assert.deepEqual(reviewModelFor(reviewerSettings({ reviewer: { stage1: decisionConfig } }), session), decision)
   assert.deepEqual(reviewModelFor(reviewerSettings({}), session), session)
   assert.equal(reviewModelFor(reviewerSettings({}), undefined), undefined)
 })
@@ -179,4 +180,16 @@ test("hard-deny entries are kept even when earlier lists consume the budget", ()
     autoMode: { environment, hints: { hardDeny: ["disable git hooks"] } },
   })
   assert.deepEqual(settings.guardian.hardDeny, ["disable git hooks"])
+})
+
+test("a gateway decision model is detected, and an explicit backend wins", () => {
+  assert.equal(isSystemOneModel({ providerID: "magpie", id: "qwen-decision/decision-model-preview" }), true)
+  assert.equal(isSystemOneModel({ providerID: "magpie", id: "auto/deepseek-flash" }), false)
+  assert.equal(isSystemOneModel({ providerID: "magpie", id: "auto/deepseek-flash", backend: "decision" }), true)
+  assert.equal(isSystemOneModel({ providerID: "opencode", id: "jev-1.13", backend: "chat" }), false)
+
+  const settings = reviewerSettings({
+    reviewer: { stage1: { provider: "magpie", id: "auto/deepseek-flash", backend: "decision" } },
+  })
+  assert.equal(settings.stage1.backend, "decision")
 })

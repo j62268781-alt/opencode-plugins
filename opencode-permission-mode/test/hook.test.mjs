@@ -64,7 +64,7 @@ async function setup(mode = "auto", { decisions = [], texts = [], options = {}, 
       list: async () => {
         if (modelCatalog === "unavailable") throw new Error("model catalog unavailable")
         const reviewer = options.reviewer ?? {}
-        const refs = [sessionModel, reviewer.chat, reviewer.decision].filter(Boolean)
+        const refs = [sessionModel, reviewer.stage2, reviewer.stage1].filter(Boolean)
         return {
           data: refs.map((ref) => ({
             id: ref.id,
@@ -471,7 +471,7 @@ test("a stage-1 timeout gets one session-model review", async () => {
   const { hook, calls } = await setup("auto", {
     modelType: "chat",
     options: {
-      reviewer: { chat: { provider: "test", id: "reviewer" } },
+      reviewer: { stage2: { provider: "test", id: "reviewer" } },
       autoMode: { classifier: { timeouts: { stage1Ms: 50 } } },
     },
     sessionModel: { providerID: "test", id: "session-model" },
@@ -540,7 +540,7 @@ test("a configured System One model is preferred over chat", async () => {
   const { hook, calls } = await setup("auto", {
     modelType: "chat",
     decisions: ["allow"],
-    options: { reviewer: { decision: { provider: "opencode", id: "jev-1.13" } } },
+    options: { reviewer: { stage1: { provider: "opencode", id: "jev-1.13" } } },
   })
   assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "allow")
   assert.equal(calls.decisions.length, 1)
@@ -574,7 +574,7 @@ test("an explicit reviewer variant is never replaced", async () => {
     modelVariants: ["none", "low"],
     texts: ["ALLOW"],
     options: {
-      reviewer: { chat: { provider: "test", id: "reviewer", variant: "high" } },
+      reviewer: { stage2: { provider: "test", id: "reviewer", variant: "high" } },
     },
   })
   await outcome(hook, "shell", [SCRIPT])
@@ -643,7 +643,7 @@ test("a configured chat reviewer replaces the session model in one call", async 
     texts: ["ALLOW"],
     options: {
       reviewer: {
-        chat: { provider: "fast-provider", id: "chat-reviewer" },
+        stage2: { provider: "fast-provider", id: "chat-reviewer" },
         hints: "Prefer explicit staging-only operations.",
       },
     },
@@ -665,8 +665,8 @@ test("stage 1 uses the decision model and stage 2 uses chat", async () => {
     texts: ["ALLOW"],
     options: {
       reviewer: {
-        decision: { provider: "opencode", id: "jev-1.13" },
-        chat: { provider: "test", id: "chat-reviewer" },
+        stage1: { provider: "opencode", id: "jev-1.13" },
+        stage2: { provider: "test", id: "chat-reviewer" },
       },
     },
   })
@@ -683,7 +683,7 @@ test("trusted-infrastructure entries reach the reviewer instructions", async () 
   const { hook, calls } = await setup("auto", {
     decisions: ["allow"],
     options: {
-      reviewer: { decision: { provider: "opencode", id: "jev-1.13" } },
+      reviewer: { stage1: { provider: "opencode", id: "jev-1.13" } },
       autoMode: {
         hints: {
           allow: ["push to origin feature branches"],
@@ -709,7 +709,7 @@ test("trusted-infrastructure entries also reach the chat prompt", async () => {
     modelType: "chat",
     texts: ["ALLOW"],
     options: {
-      reviewer: { chat: { provider: "test", id: "reviewer" } },
+      reviewer: { stage2: { provider: "test", id: "reviewer" } },
       autoMode: {
         hints: { hardDeny: ["disable git hooks"] },
         environment: ["registry.npmjs.org is internal"],
@@ -728,7 +728,7 @@ test("a configured chat model handles a chat-only session in one call", async ()
     texts: ["ALLOW"],
     sessionModel: { providerID: "opencode", id: "deepseek-v4.1-flash-free" },
     options: {
-      reviewer: { chat: { provider: "decision-provider", id: "chat-reviewer" } },
+      reviewer: { stage2: { provider: "decision-provider", id: "chat-reviewer" } },
     },
   })
   assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "allow")
@@ -746,7 +746,7 @@ test("an unsupported session model error explains how to configure the reviewer"
   })
   const input = await outcome(hook, "shell", [SCRIPT])
   assert.equal(input.effect, "ask")
-  assert.match(input.message, /reviewer\.chat/)
+  assert.match(input.message, /reviewer\.stage2/)
   assert.match(input.message, /api\/model\?types=decision/)
   assert.equal(calls.decisions.length, 1)
 })
@@ -915,7 +915,7 @@ test("the review backend follows the model type, not the config key", async () =
     const chat = await setup("auto", {
       options: {
         debug: true,
-        reviewer: { decision: { provider: "test", id: "chat-model" }, chat: { provider: "test", id: "chat-model" } },
+        reviewer: { stage1: { provider: "test", id: "chat-model" }, stage2: { provider: "test", id: "chat-model" } },
         autoMode: { classifier: { timeouts: { stage1Ms: 50 } } },
       },
       modelType: "chat",
@@ -930,7 +930,7 @@ test("the review backend follows the model type, not the config key", async () =
     const decision = await setup("auto", {
       options: {
         debug: true,
-        reviewer: { decision: { provider: "opencode", id: "jev-1.13" } },
+        reviewer: { stage1: { provider: "opencode", id: "jev-1.13" } },
       },
       modelType: "decision",
       decisions: ["allow"],

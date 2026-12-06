@@ -2,6 +2,8 @@ export interface ReviewModel {
   readonly id: string
   readonly providerID: string
   readonly variant?: string
+  /** Forces an API instead of the one the model would be detected as. */
+  readonly backend?: "chat" | "decision"
 }
 
 /** User-owned trusted-infrastructure lists, in the order they are applied. */
@@ -13,10 +15,10 @@ export interface GuardianPolicy {
 }
 
 export interface ReviewerSettings {
-  /** Chat model for the plain-text review path. */
-  readonly chat?: ReviewModel
-  /** System One model for the decision path, preferred when configured. */
-  readonly decision?: ReviewModel
+  /** Preferred model for the fast stage-1 pass. */
+  readonly stage1?: ReviewModel
+  /** Preferred model for the stage-2 review that can downgrade a block. */
+  readonly stage2?: ReviewModel
   /** Stage-2 (thinking) review timeout. */
   readonly timeoutMs: number
   /** Stage-1 (fast) review timeout. */
@@ -133,7 +135,13 @@ function modelRef(value: unknown): ReviewModel | undefined {
   const providerID = nonEmptyString(value.provider)
   if (!id || !providerID) return undefined
   const variant = nonEmptyString(value.variant)
-  return variant ? { id, providerID, variant } : { id, providerID }
+  const backend = value.backend === "decision" || value.backend === "chat" ? value.backend : undefined
+  return {
+    id,
+    providerID,
+    ...(variant ? { variant } : {}),
+    ...(backend ? { backend } : {}),
+  }
 }
 
 function guardianEntries(value: unknown, limit: number): string[] {
@@ -169,8 +177,8 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
   const classifier = isRecord(autoMode?.classifier) ? autoMode.classifier : {}
   const timeouts = isRecord(classifier.timeouts) ? classifier.timeouts : {}
   return {
-    chat: modelRef(configured.chat),
-    decision: modelRef(configured.decision),
+    stage1: modelRef(configured.stage1),
+    stage2: modelRef(configured.stage2),
     // The two deadlines live in the Qwen-aligned `autoMode.classifier.timeouts` block.
     timeoutMs: durationMs(timeouts.stage2Ms, DEFAULT_TIMEOUT_MS),
     stage1TimeoutMs: durationMs(timeouts.stage1Ms, DEFAULT_STAGE1_TIMEOUT_MS),
@@ -183,14 +191,14 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
 }
 
 /**
- * One review, one model: a configured System One model is preferred, then the
- * plain chat model, then the session model.
+ * One review, one model: the stage-1 preference wins, then stage 2, then the
+ * session model.
  */
 export function reviewModelFor(
   settings: ReviewerSettings,
   sessionModel: ReviewModel | undefined,
 ): ReviewModel | undefined {
-  return settings.decision ?? settings.chat ?? sessionModel
+  return settings.stage1 ?? settings.stage2 ?? sessionModel
 }
 
 function clip(value: string, limit: number): string {
@@ -333,6 +341,9 @@ export function reviewInput(
 export function isSystemOneModel(model: ReviewModel): boolean {
   const id = model.id.toLowerCase()
   const provider = model.providerID.toLowerCase()
+  if (model.backend) return model.backend === "decision"
+  // A gateway can serve a decision model under its own namespace, e.g. `qwen-decision/...`.
+  if (/^qwen-decision\//.test(id)) return true
   if ((provider === "opencode" || provider === "typesafe-ai") && /^jev(?:[-.]|$)/.test(id)) return true
   if (provider === "commandcode" && id === "typesafe/jev") return true
   if (provider === "liquid-ai" && /^d1(?:-ultra)?$/.test(id)) return true
