@@ -1098,3 +1098,18 @@ test("Windows deleters match flags as tokens, not as substrings", () => {
   assert.equal(effect("Remove-Item x"), undefined)
   assert.equal(effect("Get-ChildItem -Force"), undefined)
 })
+
+test("a trusted command skips the reviewer but never a guard", async () => {
+  const { hook, calls } = await setup("auto", {
+    options: { autoMode: { trusted: ["node app.js", "Set-Content"] } },
+  })
+  assert.equal(await reviewed(hook, calls, "shell", ["node app.js"]), "allow")
+  assert.equal(await reviewed(hook, calls, "shell", ["node other.js"]), "reviewer")
+  // A protected write still goes to the reviewer even when its cmdlet is trusted.
+  assert.equal(await reviewed(hook, calls, "shell", ["Set-Content -Path package.json -Value x"]), "reviewer")
+  // `classifyAllShell` keeps every command in review.
+  const strict = await setup("auto", {
+    options: { autoMode: { trusted: ["node app.js"], classifyAllShell: true } },
+  })
+  assert.equal(await reviewed(strict.hook, strict.calls, "shell", ["node app.js"]), "reviewer")
+})

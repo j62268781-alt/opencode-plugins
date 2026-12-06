@@ -3,6 +3,7 @@ import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js
 import { rulesFor } from "./presets.js"
 import { CHAT_REVIEW_POLICY, REVIEW_POLICY, STAGE1_SUFFIX, STAGE2_SUFFIX } from "./prompts.js"
 import { hasSpecificAllow } from "./allow.js"
+import { isTrustedCommand, trustedCommands } from "./trusted.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isProtectedWrite, resolve } from "./paths.js"
 import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace, writesProtectedPath } from "./shell.js"
@@ -64,6 +65,8 @@ export default Plugin.define({
   async setup(ctx) {
     // User-owned options only. Workspace config must never be able to widen these lists.
     const reviewConfig = reviewerSettings(ctx.options)
+    // A user allowlist for shell commands the reviewer would otherwise judge.
+    const trusted = trustedCommands(ctx.options)
     // `"debug": true` writes the decision path to the server log, so a surprising
     // ask or deny can be explained without reading the source.
     const debug = (ctx.options as Record<string, unknown> | undefined)?.debug === true
@@ -262,6 +265,18 @@ export default Plugin.define({
         const protectedShell =
           !reviewConfig.classifyAllShell &&
           resources.some((resource) => writesProtectedPath(root, resource) !== undefined)
+        // A trusted command skips the reviewer, but never a guard: destructive
+        // actions, protected writes and outside writes are decided above.
+        if (
+          !reviewConfig.classifyAllShell &&
+          !protectedShell &&
+          resources.length > 0 &&
+          resources.every((resource) => isTrustedCommand(resource, trusted))
+        ) {
+          trace("allow: trusted command", { resources })
+          allow(fingerprint)
+          return
+        }
         if (!reviewConfig.classifyAllShell && !protectedShell && !resources.some((resource) => runsUnknownScript(resource))) {
           trace("allow: shell without a script or protected write")
           allow(fingerprint)
