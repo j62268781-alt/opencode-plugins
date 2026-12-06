@@ -149,15 +149,10 @@ function guardianEntries(value: unknown, limit: number): string[] {
 
 function guardianPolicy(hints: unknown, environment: unknown): GuardianPolicy {
   const value = isRecord(hints) ? hints : {}
-  // `deny` is Qwen's legacy alias for soft deny; both are concatenated, soft first.
-  const softDeny = [
-    ...guardianEntries(value.softDeny, MAX_GUARDIAN_ENTRIES),
-    ...guardianEntries(value.deny, MAX_GUARDIAN_ENTRIES),
-  ].slice(0, MAX_GUARDIAN_ENTRIES)
   return {
     environment: guardianEntries(environment, MAX_ENVIRONMENT_ENTRIES),
     allow: guardianEntries(value.allow, MAX_GUARDIAN_ENTRIES),
-    softDeny,
+    softDeny: guardianEntries(value.softDeny, MAX_GUARDIAN_ENTRIES),
     hardDeny: guardianEntries(value.hardDeny, MAX_GUARDIAN_ENTRIES),
   }
 }
@@ -173,23 +168,16 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
   const autoMode = isRecord(value.autoMode) ? value.autoMode : undefined
   const classifier = isRecord(autoMode?.classifier) ? autoMode.classifier : {}
   const timeouts = isRecord(classifier.timeouts) ? classifier.timeouts : {}
-  const legacyGuardian = isRecord(configured.guardian) ? configured.guardian : undefined
-  const reviewerTimeout = durationMs(configured.timeoutMs, DEFAULT_TIMEOUT_MS)
   return {
     chat: modelRef(configured.chat),
     decision: modelRef(configured.decision),
-    // `autoMode.classifier.timeouts` is the Qwen-aligned form; `reviewer.timeoutMs`
-    // stays as the stage-2 fallback.
-    timeoutMs: durationMs(timeouts.stage2Ms, reviewerTimeout),
-    stage1TimeoutMs: durationMs(timeouts.stage1Ms, durationMs(configured.stage1TimeoutMs, DEFAULT_STAGE1_TIMEOUT_MS)),
+    // The two deadlines live in the Qwen-aligned `autoMode.classifier.timeouts` block.
+    timeoutMs: durationMs(timeouts.stage2Ms, DEFAULT_TIMEOUT_MS),
+    stage1TimeoutMs: durationMs(timeouts.stage1Ms, DEFAULT_STAGE1_TIMEOUT_MS),
     contextTurns: boundedNumber(configured.contextTurns, DEFAULT_CONTEXT_TURNS, 1, 8),
     hints: nonEmptyString(configured.hints)?.slice(0, MAX_HINT_LENGTH) ?? "",
     reasoningEffort: reasoningEffort(configured.reasoningEffort),
-    // `autoMode.hints`/`environment` are the aligned form; `reviewer.guardian` is
-    // read as a deprecated alias when the new block is absent.
-    guardian: autoMode
-      ? guardianPolicy(autoMode.hints, autoMode.environment)
-      : guardianPolicy(legacyGuardian, legacyGuardian?.environment),
+    guardian: guardianPolicy(autoMode?.hints, autoMode?.environment),
     classifyAllShell: autoMode?.classifyAllShell === true,
   }
 }

@@ -14,14 +14,28 @@ const decisionConfig = { provider: "opencode", id: "jev-1.13" }
 const decision = { providerID: "opencode", id: "jev-1.13" }
 const session = { providerID: "test", id: "session-model" }
 
-test("reviewer settings default to a 30 second stage-2 and 10 second stage-1 timeout", () => {
+test("the two deadlines default to 30 seconds and 10 seconds", () => {
   assert.equal(reviewerSettings(undefined).timeoutMs, 30_000)
   assert.equal(reviewerSettings(undefined).stage1TimeoutMs, 10_000)
-  assert.equal(reviewerSettings({ reviewer: { timeoutMs: 600_000 } }).timeoutMs, 600_000)
-  assert.equal(reviewerSettings({ reviewer: { timeoutMs: "45s" } }).timeoutMs, 45_000)
-  assert.equal(reviewerSettings({ reviewer: { timeoutMs: "45000ms" } }).timeoutMs, 45_000)
+  const settings = reviewerSettings({
+    autoMode: { classifier: { timeouts: { stage1Ms: "5s", stage2Ms: 45_000 } } },
+  })
+  assert.equal(settings.stage1TimeoutMs, 5_000)
+  assert.equal(settings.timeoutMs, 45_000)
   // A tiny timeout is clamped to a usable minimum, but there is no upper clamp.
-  assert.equal(reviewerSettings({ reviewer: { timeoutMs: 1 } }).timeoutMs, 100)
+  assert.equal(
+    reviewerSettings({ autoMode: { classifier: { timeouts: { stage2Ms: 1 } } } }).timeoutMs,
+    100,
+  )
+})
+
+test("the legacy reviewer timeout and guardian keys are ignored", () => {
+  const settings = reviewerSettings({
+    reviewer: { timeoutMs: 1_000, stage1TimeoutMs: 1_000, guardian: { allow: ["build"] } },
+  })
+  assert.equal(settings.timeoutMs, 30_000)
+  assert.equal(settings.stage1TimeoutMs, 10_000)
+  assert.deepEqual(settings.guardian.allow, [])
 })
 
 test("autoMode is the Qwen-aligned hints block", () => {
@@ -30,7 +44,6 @@ test("autoMode is the Qwen-aligned hints block", () => {
       hints: {
         allow: ["build"],
         softDeny: ["force push"],
-        deny: ["drop db"],
         hardDeny: ["send secrets"],
       },
       environment: ["registry.npmjs.org"],
@@ -41,7 +54,7 @@ test("autoMode is the Qwen-aligned hints block", () => {
   assert.deepEqual(settings.guardian, {
     environment: ["registry.npmjs.org"],
     allow: ["build"],
-    softDeny: ["force push", "drop db"],
+    softDeny: ["force push"],
     hardDeny: ["send secrets"],
   })
   assert.equal(settings.classifyAllShell, true)
@@ -72,7 +85,6 @@ test("reviewer accepts chat, decision, reasoning effort and provider names", () 
     reviewer: {
       chat: chatConfig,
       decision: decisionConfig,
-      timeoutMs: 12_000,
       contextTurns: 3,
       hints: "  prefer staging  ",
       reasoningEffort: " LOW ",
@@ -80,7 +92,6 @@ test("reviewer accepts chat, decision, reasoning effort and provider names", () 
   })
   assert.deepEqual(settings.chat, chat)
   assert.deepEqual(settings.decision, decision)
-  assert.equal(settings.timeoutMs, 12_000)
   assert.equal(settings.contextTurns, 3)
   assert.equal(settings.hints, "prefer staging")
   assert.equal(settings.reasoningEffort, "low")
@@ -129,13 +140,13 @@ test("configured reasoning effort picks a catalog variant and explicit variants 
 
 test("guardian lists are trimmed, filtered and appended with precedence", () => {
   const settings = reviewerSettings({
-    reviewer: {
-      guardian: {
-        environment: ["  registry.npmjs.org  ", "", 42],
+    autoMode: {
+      hints: {
         allow: ["push to origin feature branches"],
         softDeny: ["force push"],
         hardDeny: ["disable git hooks"],
       },
+      environment: ["  registry.npmjs.org  ", "", 42],
     },
   })
   assert.deepEqual(settings.guardian, {
@@ -165,7 +176,7 @@ test("guardian entries never turn into an allow when the lists are empty", () =>
 test("hard-deny entries are kept even when earlier lists consume the budget", () => {
   const environment = Array.from({ length: 100 }, (_, index) => `env-${index}-${"x".repeat(1000)}`)
   const settings = reviewerSettings({
-    reviewer: { guardian: { environment, hardDeny: ["disable git hooks"] } },
+    autoMode: { environment, hints: { hardDeny: ["disable git hooks"] } },
   })
   assert.deepEqual(settings.guardian.hardDeny, ["disable git hooks"])
 })

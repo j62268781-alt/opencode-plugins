@@ -470,7 +470,10 @@ test("a stage-1 timeout gets one session-model review", async () => {
   let textCalls = 0
   const { hook, calls } = await setup("auto", {
     modelType: "chat",
-    options: { reviewer: { chat: { provider: "test", id: "reviewer" }, stage1TimeoutMs: 50 } },
+    options: {
+      reviewer: { chat: { provider: "test", id: "reviewer" } },
+      autoMode: { classifier: { timeouts: { stage1Ms: 50 } } },
+    },
     sessionModel: { providerID: "test", id: "session-model" },
     textBehavior: (_request, requestOptions) => {
       textCalls++
@@ -680,14 +683,14 @@ test("trusted-infrastructure entries reach the reviewer instructions", async () 
   const { hook, calls } = await setup("auto", {
     decisions: ["allow"],
     options: {
-      reviewer: {
-        decision: { provider: "opencode", id: "jev-1.13" },
-        guardian: {
-          environment: ["registry.npmjs.org is internal"],
+      reviewer: { decision: { provider: "opencode", id: "jev-1.13" } },
+      autoMode: {
+        hints: {
           allow: ["push to origin feature branches"],
           softDeny: ["force push"],
           hardDeny: ["disable git hooks"],
         },
+        environment: ["registry.npmjs.org is internal"],
       },
     },
   })
@@ -706,12 +709,10 @@ test("trusted-infrastructure entries also reach the chat prompt", async () => {
     modelType: "chat",
     texts: ["ALLOW"],
     options: {
-      reviewer: {
-        chat: { provider: "test", id: "reviewer" },
-        guardian: {
-          environment: ["registry.npmjs.org is internal"],
-          hardDeny: ["disable git hooks"],
-        },
+      reviewer: { chat: { provider: "test", id: "reviewer" } },
+      autoMode: {
+        hints: { hardDeny: ["disable git hooks"] },
+        environment: ["registry.npmjs.org is internal"],
       },
     },
   })
@@ -752,7 +753,7 @@ test("an unsupported session model error explains how to configure the reviewer"
 
 test("review requests time out and are handed to the user", async () => {
   const { hook, calls } = await setup("auto", {
-    options: { reviewer: { timeoutMs: 100 } },
+    options: { autoMode: { classifier: { timeouts: { stage2Ms: 100 } } } },
     decisionBehavior: (_request, requestOptions) => new Promise((_resolve, reject) => {
       requestOptions.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
     }),

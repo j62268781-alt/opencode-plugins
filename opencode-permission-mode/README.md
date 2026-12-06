@@ -112,12 +112,10 @@ redacted.
 Configure the classifier in an `autoMode` block and the models in `reviewer`:
 
 - `autoMode.hints.{allow,softDeny,hardDeny}` and `autoMode.environment` are Qwen's natural-language
-  lists. `deny` is accepted as an alias for `softDeny`. Each entry is capped at 200 characters,
-  each list at 50 entries, and `environment` at 20 entries.
+  lists. Each entry is capped at 200 characters, each list at 50 entries, and `environment` at 20.
 - `autoMode.classifyAllShell` routes every shell command through the reviewer.
-- `autoMode.classifier.timeouts.{stage1Ms,stage2Ms}` set the two deadlines (10 s / 30 s). A
-  `reviewer.timeoutMs` still works as the stage-2 fallback.
-- `reviewer.guardian` is the deprecated alias for `autoMode` when the new block is absent.
+- `autoMode.classifier.timeouts.{stage1Ms,stage2Ms}` set the two deadlines (10 s / 30 s). They are the
+  only place a timeout is read from; numbers are milliseconds, and `"10s"` is accepted too.
 - `debug: true` writes the decision path (`evaluate`, the branch taken, the reviewer models, the
   provider error behind an unavailable review) to the server log with a `[permission-mode]` prefix.
   Run `opencode --print-logs --log-level debug` to see it. Nothing is written unless it is on.
@@ -149,12 +147,13 @@ boundary but never authorizes destructive or credential operations, and every de
 belong only in the global config.
 
 The old top-level keys (`reviewModel`, `fastModel`, `reviewTimeoutMs`, `reviewContextTurns`,
-`reviewerHints`) are ignored. Run
+`reviewerHints`) are ignored, as are `reviewer.timeoutMs`, `reviewer.stage1TimeoutMs` and
+`reviewer.guardian`. Run
 `opencode api get '/api/model?types=decision'` to list the System One models available on the server.
 
 ### Compared with pi-auto-permissions
 
-Adopted from `pi-auto-permissions`: the trusted-infrastructure/`autoMode` (formerly guardian) configuration with the four
+Adopted from `pi-auto-permissions`: the trusted-infrastructure/`autoMode` configuration with the four
 prose lists and explicit precedence. The classifier policy already covers the same high-level deny
 categories (destructive git/IaC, credential access, exfiltration, persistence, unauthorized
 publish/deploy).
@@ -226,10 +225,9 @@ Add to global `~/.config/opencode/opencode.json`:
 ```
 
 The limits are fixed, as in Qwen: 3 consecutive blocks, 2 consecutive unavailable answers, and 20
-denials per session. There is no `blockLimit` option. MCP tools (`magpie_*`, `mcp_*`,
+denials per session; no option changes them. MCP tools (`magpie_*`, `mcp_*`,
 `<server>__<tool>`) and `execute` are always allowed, as is every other non-shell action except a
-protected write. Omitting an option falls back to the built-in defaults. The earlier `safeTools`,
-`safeShell` and `blockLimit` options are no longer read. Put these options only in the global
+protected write. Omitting an option falls back to the built-in defaults. Put these options only in the global
 config — a repository must not be able to widen them.
 
 ### Every option
@@ -240,17 +238,14 @@ config — a repository must not be able to widen them.
 | `reviewer.decision` | `{ provider, id, variant? }` | — | System One model for the binary stage-1 pass; preferred when set. |
 | `reviewer.reasoningEffort` | `none \| minimal \| low \| medium \| high \| max` | — | Variant the stage-2 review asks for. |
 | `reviewer.contextTurns` | number 1–8 | `5` | Recent **user** turns given to the reviewer. |
-| `reviewer.timeoutMs` | ms, ≥ 100 | `30000` | Stage-2 deadline; `autoMode.classifier.timeouts.stage2Ms` wins when both are set. |
-| `reviewer.stage1TimeoutMs` | ms, ≥ 100 | `10000` | Stage-1 deadline; `autoMode.classifier.timeouts.stage1Ms` wins when both are set. |
 | `reviewer.hints` | string, ≤ 2000 chars | — | Free-form extra instructions appended to the review policy. |
-| `reviewer.guardian` | object | — | Deprecated alias for `autoMode` (`{ hints, environment }`), read only when `autoMode` is absent. |
 | `autoMode.hints.allow` | string[] | `[]` | Trusted actions; an exception to soft deny and the trust boundary, never to a destructive or credential operation. |
-| `autoMode.hints.softDeny` | string[] | `[]` | Actions to refuse unless the latest user turn authorizes them. `deny` is accepted as an alias. |
+| `autoMode.hints.softDeny` | string[] | `[]` | Actions to refuse unless the latest user turn authorizes them. |
 | `autoMode.hints.hardDeny` | string[] | `[]` | Always refused, even when the user asked. |
 | `autoMode.environment` | string[] | `[]` | Trusted destinations (hosts, registries, paths); anything else is a potential exfiltration target. |
 | `autoMode.classifyAllShell` | boolean | `false` | Send every shell command to the reviewer, read-only ones included. |
-| `autoMode.classifier.timeouts.stage1Ms` | ms | `10000` | Stage-1 deadline. |
-| `autoMode.classifier.timeouts.stage2Ms` | ms | `30000` | Stage-2 deadline. |
+| `autoMode.classifier.timeouts.stage1Ms` | ms or `"10s"`, ≥ 100 | `10000` | Stage-1 deadline. |
+| `autoMode.classifier.timeouts.stage2Ms` | ms or `"30s"`, ≥ 100 | `30000` | Stage-2 deadline. |
 | `debug` | boolean | `false` | Write the decision path to the server log with a `[permission-mode]` prefix. |
 
 Each hint entry is capped at 200 characters and each list at 50 entries (`environment` at 20);
