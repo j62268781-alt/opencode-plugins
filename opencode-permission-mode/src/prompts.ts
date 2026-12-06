@@ -1,4 +1,4 @@
-/** Built-in fast-path rules for `自动审批` mode. */
+/** Prompt text for the two-stage reviewer. No matching rules live here. */
 
 export const REVIEW_POLICY = `You are the permission gate for an AI coding agent in "auto approval" mode.
 

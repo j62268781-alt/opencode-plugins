@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js"
 import { rulesFor } from "./presets.js"
-import { CHAT_REVIEW_POLICY, REVIEW_POLICY, STAGE1_SUFFIX, STAGE2_SUFFIX } from "./classifier.js"
+import { CHAT_REVIEW_POLICY, REVIEW_POLICY, STAGE1_SUFFIX, STAGE2_SUFFIX } from "./prompts.js"
 import { hasSpecificAllow } from "./allow.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isProtectedWrite, resolve } from "./paths.js"
@@ -178,7 +178,7 @@ export default Plugin.define({
 
       // ── Qwen-aligned deterministic layers ──────────────────────────────────
       // 1. A concrete allow rule bypasses the reviewer, except when it touches a
-      //    protected surface or shell is forced through the classifier.
+      //    protected surface or shell is forced through the reviewer.
       // 2. An edit inside the workspace is allowed unless it writes a protected
       //    surface; an outside write asks.
       // 3. Shell: destruction asks/denies, an outside write asks, and an opaque

@@ -172,7 +172,7 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 - `src/destructive.ts` — deterministic block/ask for destructive commands
 - `src/allow.ts` — concrete allow-rule matching and broad-rule rejection
 - `src/tracking.ts` — denial counters and the reasons a call is handed to the user
-- `src/classifier.ts` — reviewer policy text and the stage suffixes
+- `src/prompts.ts` — reviewer policy text and the stage suffixes
 - `src/reviewer.ts` — bounded context, action projection, redaction, two-stage settings, stage-2 reason parsing, System One detection
 - `src/gui.tsx` — Desktop session-header selector
 - `src/tui.ts` — CLI TUI slash command and command-palette selector

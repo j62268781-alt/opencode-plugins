@@ -1,7 +1,7 @@
 /**
  * Deterministic guard for commands that discard local work, tear down
  * infrastructure, or switch off the checks that make this plugin meaningful.
- * It runs before the reviewer, so no classifier failure or misjudgement lets
+ * It runs before the reviewer, so no reviewer failure or misjudgement lets
  * these through on the call that should be blocked.
  *
  * Layout, in the order the guard applies it:

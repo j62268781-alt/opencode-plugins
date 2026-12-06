@@ -9,10 +9,12 @@
     "src/index.ts",
     "src/rpc.ts",
     "src/presets.ts",
-    "src/classifier.ts",
+    "src/prompts.ts",
     "src/paths.ts",
     "src/shell.ts",
     "src/destructive.ts",
-    "src/tracking.ts"
+    "src/tracking.ts",
+    "src/allow.ts",
+    "src/reviewer.ts"
   ]
 }
