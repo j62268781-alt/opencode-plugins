@@ -15,7 +15,10 @@ test("unbash splits compound commands for the read-only check", () => {
   assert.equal(isReadOnlyCommand("ls 2>&1"), true)
   assert.equal(isReadOnlyCommand("cat file > out"), false)
   assert.equal(isReadOnlyCommand('cat "C:\\Program Files\\x\\README.md"'), true)
-  assert.equal(isReadOnlyCommand('cat "$HOME/x"'), false)
+  // A location variable is still a path; a command substitution is not.
+  assert.equal(isReadOnlyCommand('cat "$HOME/x"'), true)
+  assert.equal(isReadOnlyCommand('cat "$(whoami)/x"'), false)
+  assert.equal(isReadOnlyCommand('cat "$HOME/.ssh/id_rsa"'), false)
   assert.equal(isReadOnlyCommand("FOO=bar ls"), false)
   assert.equal(isReadOnlyCommand("Get-ChildItem -Recurse -File"), true)
 })
@@ -78,4 +81,36 @@ test("suffixes and read-only cmdlets do not force a review", () => {
 test("a writer inside a script block is a write target", () => {
   assert.equal(writesOutsideWorkspace("D:/proj", "Get-ChildItem | ForEach-Object { Set-Content -Path ../outside/x -Value hi }"), "../outside/x")
   assert.equal(writesProtectedPath("D:/proj", "Get-ChildItem | ForEach-Object { Set-Content -Path package.json -Value hi }"), "package.json")
+})
+
+test("here-strings are data, not commands or write targets", () => {
+  const script = "$x = @'\nnode app.js\nSet-Content ../outside/x -Value y\n'@"
+  assert.equal(runsUnknownScript(script), false)
+  assert.equal(writesOutsideWorkspace("D:/proj", script), undefined)
+  // The same text without the here-string is a script and a write.
+  assert.equal(runsUnknownScript("node app.js"), true)
+  assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content ../outside/x -Value y"), "../outside/x")
+})
+
+test("a Join-Path subexpression names a real write target", () => {
+  assert.equal(writesProtectedPath("D:/proj", "Set-Content -Path (Join-Path $PWD package.json) -Value x"), "package.json")
+  assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content -Path (Join-Path $PWD ../outside/x) -Value y"), "../outside/x")
+  // Anything else inside parentheses is not guessed at.
+  assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content -Path (Get-Location) -Value y"), undefined)
+})
+
+test("a location variable is a path, and its write is judged like one", () => {
+  assert.equal(isReadOnlyCommand("Get-Content $env:TEMP\\x.log -Tail 20"), true)
+  assert.equal(isReadOnlyCommand("Get-ChildItem $PWD"), true)
+  assert.equal(isReadOnlyCommand("Get-Content (Get-Location)"), false)
+  assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content -Path $HOME/.bashrc -Value x"), "$HOME/.bashrc")
+  assert.equal(writesProtectedPath("D:/proj", "Set-Content -Path $env:USERPROFILE/.config/opencode/opencode.json -Value x"), "$env:USERPROFILE/.config/opencode/opencode.json")
+})
+
+test("a backslash-escaped location variable is still an outside write", () => {
+  // Bash reads `$HOME\pm` as the variable plus a literal `p`; the target must not
+  // become a relative path inside the workspace.
+  assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content -Path $HOME\\pm-e2e-probe.txt -Value x"), "$HOME\\pm-e2e-probe.txt")
+  assert.equal(writesOutsideWorkspace("D:/proj", 'Set-Content -Path "$HOME\\x.txt" -Value x'), "$HOME\\x.txt")
+  assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content -Path $PWD\\notes.txt -Value x"), undefined)
 })

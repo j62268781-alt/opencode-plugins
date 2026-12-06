@@ -60,6 +60,12 @@ function words(command: string): string[] | undefined {
       if (!token || next === undefined || !AFTER_BACKSLASH.test(next)) return undefined
       token += next
       index++
+    } else if (char === "$") {
+      // `$env:TEMP`, `$PWD` and `$HOME` name a location; anything else may run or expand.
+      const safe = SAFE_VARIABLE_TEXT.exec(text.slice(index))
+      if (!safe) return undefined
+      token += safe[0]
+      index += safe[0].length - 1
     } else if (UNSAFE.includes(char)) {
       return undefined
     } else {
@@ -299,6 +305,24 @@ function literalWord(word: Word | undefined): boolean {
   return word.parts.every(literalPart)
 }
 
+/**
+ * Variables that name a location rather than run anything. A path built from them
+ * is still a path: `$env:TEMP\x.log`, `$PWD/src`, `$HOME/notes.txt`.
+ */
+const SAFE_VARIABLE_TEXT = /^\$(?:env:[A-Za-z_][A-Za-z0-9_]*|PWD|HOME|USERPROFILE|TEMP|TMP)(?![A-Za-z0-9_:])/
+const SAFE_VARIABLE_ALL = /\$(?:env:[A-Za-z_][A-Za-z0-9_]*|PWD|HOME|USERPROFILE|TEMP|TMP)(?![A-Za-z0-9_:])/g
+/** Command substitution, parameter expansion and escapes are never a plain path. */
+const DYNAMIC_EXPANSION = /\$\(|\$\{|\$\$|`/
+
+/** A word whose only expansions are safe variables still names a readable path. */
+function safeExpansionWord(word: Word | undefined): boolean {
+  if (!word) return false
+  const text = word.value
+  if (!text.includes("$")) return false
+  if (DYNAMIC_EXPANSION.test(text)) return false
+  return !text.replace(SAFE_VARIABLE_ALL, "").includes("$")
+}
+
 function literalPart(part: WordPart): boolean {
   switch (part.type) {
     case "Literal":
@@ -327,7 +351,7 @@ function literalTokens(cmd: Command): string[] | undefined {
   if (!literalWord(cmd.name)) return undefined
   const args: string[] = []
   for (const arg of cmd.args) {
-    if (arg.type !== "Word" || !literalWord(arg)) return undefined
+    if (arg.type !== "Word" || !(literalWord(arg) || safeExpansionWord(arg))) return undefined
     args.push(arg.value)
   }
   return [(cmd.name as Word).value, ...args]
@@ -522,7 +546,8 @@ function blockBodies(text: string, depth = 1): string[] {
   return out
 }
 
-export function isReadOnlyCommand(command: string): boolean {
+export function isReadOnlyCommand(source: string): boolean {
+  const command = withoutHereStrings(source)
   // A PowerShell script block is checked statement by statement; `{}` never
   // reaches the plain tokenizer because their meaning is not a word boundary.
   if (command.includes("{")) {
@@ -558,7 +583,48 @@ function addTarget(targets: string[], value: string | undefined): void {
   const cleaned = value.replace(/^["']/, "").replace(/["']$/, "")
   if (!cleaned || cleaned.startsWith("&") || cleaned.startsWith("-")) return
   if (cleaned.toLowerCase() === "$null" || cleaned === "NUL") return
-  targets.push(cleaned)
+  const resolved = cleaned.startsWith("(") ? subexpressionPath(cleaned) : cleaned
+  if (!resolved) return
+  targets.push(resolved)
+}
+
+/**
+ * `(Join-Path $PWD package.json)` names a real path once the location prefix is
+ * dropped; any other subexpression cannot be resolved here and yields nothing,
+ * which leaves the call to the normal gate.
+ */
+function subexpressionPath(value: string): string | undefined {
+  const inner = value.replace(/^\(/, "").replace(/\)$/, "").trim()
+  const join = /^join-path[\s\u0000]+(.+)$/i.exec(inner)
+  if (!join) return undefined
+  const parts = (join[1]!.match(/"[^"]*"|'[^']*'|[^\s\u0000]+/g) ?? [])
+    .map((part) => part.replace(/^["']/, "").replace(/["']$/, ""))
+    .filter((part) => part && !/^\$(?:PWD|HOME|USERPROFILE)$/i.test(part) && part !== ".")
+  return parts.length > 0 ? parts.join("/") : undefined
+}
+
+/**
+ * Text outside PowerShell here-strings. `@' ... '@` and `@" ... "@` are data, so a
+ * command inside one is not a command and a path inside one is not a write target.
+ */
+function withoutHereStrings(command: string): string {
+  if (!command.includes("@'") && !command.includes('@"')) return command
+  const kept: string[] = []
+  let closing: string | undefined
+  for (const line of command.split(/\r?\n/)) {
+    if (closing) {
+      if (line.trimEnd().endsWith(closing)) closing = undefined
+      continue
+    }
+    const start = /(@['"])\s*$/.exec(line)
+    if (start) {
+      closing = start[1] === "@'" ? "'@" : '"@'
+      kept.push(`${line.slice(0, start.index)} here-string`)
+      continue
+    }
+    kept.push(line)
+  }
+  return kept.join("\n")
 }
 
 /** Write targets read from the Bash AST: redirects, writer commands and their arguments. */
@@ -618,10 +684,26 @@ function writeTargetsFromText(command: string): string[] {
   // A writer is only a writer at the start of a segment, so a quoted message that
   // mentions `rm` or `cp` is not read as a command.
   for (const raw of stripQuoted(command).split(/\s*(?:\|\||&&|[;|\n])\s*/)) {
-    const tokens = raw.trim().split(/\s+/).filter(Boolean)
+    const tokens = raw
+      // A parenthesised subexpression is one argument, so its spaces become a sentinel.
+      .replace(/\(([^()]*)\)/g, (_match, inner: string) => `(${inner.trim().replace(/\s+/g, "\u0000")})`)
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
     if (tokens.length === 0) continue
     const root = tokens[0]!.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")
     const args = tokens.slice(1)
+    if (POWERSHELL_WRITER.test(root)) {
+      const flagIndex = args.findIndex((arg) => POWERSHELL_PATH_FLAG.test(arg))
+      if (flagIndex >= 0) {
+        addTarget(targets, args[flagIndex + 1])
+      } else {
+        const positional = args.filter((arg) => !arg.startsWith("-"))
+        addTarget(targets, positional[0])
+        if (root === "copy-item" || root === "move-item" || root === "rename-item") addTarget(targets, positional[1])
+      }
+      continue
+    }
     if (root === "curl" || root === "wget" || root === "iwr" || root === "irm" || root === "invoke-webrequest") {
       for (let index = 0; index < args.length; index++) {
         if (/^(?:-o|--output|-outfile)$/i.test(args[index]!)) addTarget(targets, args[index + 1])
@@ -643,17 +725,27 @@ function writeTargetsFromText(command: string): string[] {
   return targets
 }
 
-function writeTargets(command: string): string[] {
+function writeTargets(source: string): string[] {
+  const command = withoutHereStrings(source)
   const commands = parsedCommands(command)
   const targets = commands ? writeTargetsFromCommands(commands) : writeTargetsFromText(command)
   // A script block's writer is also a write target; blocks are not part of the AST scan above.
   for (const body of blockBodies(command)) targets.push(...writeTargetsFromText(body))
-  return targets
+  // The tokenizer keeps a backslash that Bash treats as an escape, so `$HOME\x` is
+  // read here as the path it is; a duplicate target is harmless.
+  if (commands) targets.push(...writeTargetsFromText(command))
+  return [...new Set(targets)]
 }
 
+/** `~`, `$HOME`, `$env:USERPROFILE` and `$PWD` name a real location, so a write to them is judged like one. */
 function expandHome(target: string): string {
-  if (target === "~") return os.homedir()
-  return target.startsWith("~/") || target.startsWith("~\\") ? path.join(os.homedir(), target.slice(2)) : target
+  const home = os.homedir()
+  const expanded = target
+    .replace(/^\$env:(?:HOME|USERPROFILE)(?=[\\/]|$)/i, home)
+    .replace(/^\$(?:HOME|USERPROFILE)(?=[\\/]|$)/i, home)
+    .replace(/^(?:\$env:)?PWD(?=[\\/]|$)/i, ".")
+  if (expanded === "~") return home
+  return expanded.startsWith("~/") || expanded.startsWith("~\\") ? path.join(home, expanded.slice(2)) : expanded
 }
 
 /** A write outside the workspace, or undefined. Reads never reach here. */
@@ -727,7 +819,8 @@ function commandTokens(cmd: Command): string[] {
   return [name, ...args]
 }
 
-export function runsUnknownScript(command: string): boolean {
+export function runsUnknownScript(source: string): boolean {
+  const command = withoutHereStrings(source)
   // A script block can run a command even when the pipeline around it is plain.
   for (const body of blockBodies(command)) {
     const statements = blockStatements(body)

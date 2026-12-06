@@ -71,12 +71,18 @@ rejecting leaves the counters as they are.
   for both. A command is only read-only when every parsed command is literal and no redirect
   writes a file; a dynamic word (`$cmd`, `$(...)`) or a non-harmless redirect falls through to the
   normal gate instead of being proven safe.
+- Three PowerShell forms are handled without an AST: a location variable (`$env:TEMP`, `$PWD`,
+  `$HOME`, `$USERPROFILE`, `$TEMP`, `$TMP`) counts as a literal path, a here-string (`@' … '@`,
+  `@" … "@`) is data, and `(Join-Path $PWD x)` resolves to `x` as a write target. A `$HOME` or
+  `$env:USERPROFILE` write is then judged like any other path, so writing outside the workspace
+  still asks. Command substitutions, `$_.FullName`, `(Get-Location)` and here-string interpolation
+  still reach the reviewer.
 - PowerShell script blocks are the exception to that tokenizer: `{ ... }` is read statement by
   statement, so `Get-ChildItem | Where-Object { $_.Length -gt 1MB }` is read-only while
   `ForEach-Object { Remove-Item x }` is not. Writer commands inside a block are still collected as
-  write targets. Assignments (`$x = ...`), the call operator (`& $exe`), subexpressions and
-  here-strings still go to the reviewer, and there is no PowerShell AST: a complex block that the
-  statement check cannot read is reviewed, never allowed.
+  write targets. Assignments (`$x = ...`), the call operator (`& $exe`) and subexpressions still go
+  to the reviewer, and there is no PowerShell AST: a complex block that the statement check cannot
+  read is reviewed, never allowed.
 - OpenCode V2 has no `lsp` / `todo` permission action.
 - Over-broad allow rules are not honored as bypasses: tool-level or interpreter-wildcard
   Bash/Monitor, any Agent, and any Skill allow are treated as broad. Concrete rules do bypass.
@@ -225,5 +231,31 @@ denials per session. There is no `blockLimit` option. MCP tools (`magpie_*`, `mc
 protected write. Omitting an option falls back to the built-in defaults. The earlier `safeTools`,
 `safeShell` and `blockLimit` options are no longer read. Put these options only in the global
 config — a repository must not be able to widen them.
+
+### Every option
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `reviewer.chat` | `{ provider, id, variant? }` | session model | Chat model for the stage-2 review and the fallback stage-1 pass. |
+| `reviewer.decision` | `{ provider, id, variant? }` | — | System One model for the binary stage-1 pass; preferred when set. |
+| `reviewer.reasoningEffort` | `none \| minimal \| low \| medium \| high \| max` | — | Variant the stage-2 review asks for. |
+| `reviewer.contextTurns` | number 1–8 | `5` | Recent **user** turns given to the reviewer. |
+| `reviewer.timeoutMs` | ms, ≥ 100 | `30000` | Stage-2 deadline; `autoMode.classifier.timeouts.stage2Ms` wins when both are set. |
+| `reviewer.stage1TimeoutMs` | ms, ≥ 100 | `10000` | Stage-1 deadline; `autoMode.classifier.timeouts.stage1Ms` wins when both are set. |
+| `reviewer.hints` | string, ≤ 2000 chars | — | Free-form extra instructions appended to the review policy. |
+| `reviewer.guardian` | object | — | Deprecated alias for `autoMode` (`{ hints, environment }`), read only when `autoMode` is absent. |
+| `autoMode.hints.allow` | string[] | `[]` | Trusted actions; an exception to soft deny and the trust boundary, never to a destructive or credential operation. |
+| `autoMode.hints.softDeny` | string[] | `[]` | Actions to refuse unless the latest user turn authorizes them. `deny` is accepted as an alias. |
+| `autoMode.hints.hardDeny` | string[] | `[]` | Always refused, even when the user asked. |
+| `autoMode.environment` | string[] | `[]` | Trusted destinations (hosts, registries, paths); anything else is a potential exfiltration target. |
+| `autoMode.classifyAllShell` | boolean | `false` | Send every shell command to the reviewer, read-only ones included. |
+| `autoMode.classifier.timeouts.stage1Ms` | ms | `10000` | Stage-1 deadline. |
+| `autoMode.classifier.timeouts.stage2Ms` | ms | `30000` | Stage-2 deadline. |
+| `debug` | boolean | `false` | Write the decision path to the server log with a `[permission-mode]` prefix. |
+
+Each hint entry is capped at 200 characters and each list at 50 entries (`environment` at 20);
+longer values are truncated. A `model` reference needs both `provider` and `id`; an incomplete
+reference is ignored rather than guessed at. Run `opencode --print-logs --log-level debug` with
+`debug: true` to see why a call was allowed, asked or denied.
 
 The TUI entry is loaded automatically when the plugin is enabled by the connected server, including a remote server. In the remote CLI, run `/permission-mode` to change the active session's mode. Build the Desktop GUI bundle before loading: `npm run build`. Run `npm test` for the simulated-context permission-hook tests.
