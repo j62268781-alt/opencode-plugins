@@ -249,7 +249,25 @@ function windowsForceDeleteText(command: string): string | undefined {
  * `rm` judged from its own tokens, as Codex does: force may be bundled (`-fr`), split
  * (`-r -f`), long (`--force`) or follow the operand, and everything after `--` is a
  * path rather than a flag.
- */function rmVerdict(command: string): { effect: "deny" | "ask"; detail: string } | undefined {
+ *//** Directories that a build regenerates, so deleting them costs only time. */
+const SAFE_DELETE = new Set([
+  "node_modules", "dist", "build", ".next", "coverage", "tmp", "out", "target",
+  ".cache", ".turbo", ".parcel-cache", "storybook-static", "vendor",
+])
+
+/** A target that a forced delete may remove without a review. */
+function isSafeDeleteTarget(target: string, extra: readonly string[]): boolean {
+  const cleaned = target.replace(/^\.\//, "").replace(/[\\/]+$/, "")
+  if (!cleaned || cleaned.includes("..")) return false
+  if (cleaned.startsWith("/tmp/")) return true
+  const first = cleaned.split(/[\\/]/)[0] ?? ""
+  return SAFE_DELETE.has(first) || extra.includes(first)
+}
+
+function rmVerdict(
+  command: string,
+  safeDelete: readonly string[],
+): { effect: "deny" | "ask"; detail: string } | undefined {
   for (const segment of segments(command)) {
     const tokens = words(segment)
     const index = tokens.findIndex((token) => /^(?:.*[\\/])?rm(?:\.exe)?$/.test(token))
@@ -265,6 +283,8 @@ function windowsForceDeleteText(command: string): string | undefined {
     }
     if (!force) continue
     if (targets.some((target) => RM_ROOTISH.test(target))) return { effect: "deny", detail: segment }
+    // Deleting a regenerable directory (node_modules, dist, …) is routine.
+    if (targets.length > 0 && targets.every((target) => isSafeDeleteTarget(target, safeDelete))) continue
     return { effect: "ask", detail: segment }
   }
   return undefined
@@ -347,7 +367,11 @@ const ask = (message: string): Guard => ({ decision: "prompt", message })
  * First blocked command of the list, or undefined when the reviewer may judge.
  * `userPrompt` is the user's most recent request.
  */
-export function destructiveGuard(commands: readonly string[], userPrompt: string): Guard | undefined {
+export function destructiveGuard(
+  commands: readonly string[],
+  userPrompt: string,
+  safeDelete: readonly string[] = [],
+): Guard | undefined {
   for (const command of commands) {
     // A mention is checked as written and again with the quotes removed, so `git com''mit --amend` stays visible.
     const bare = command.replace(/["'`\\]/g, "")
@@ -362,7 +386,7 @@ export function destructiveGuard(commands: readonly string[], userPrompt: string
     }
 
     // 1. Hard denies. These are never a legitimate agent action, even when the prompt asks.
-    const rm = rmVerdict(expanded)
+    const rm = rmVerdict(expanded, safeDelete)
     if (rm?.effect === "deny") {
       return deny(
         `Blocked recursive deletion of a system, home, or repository root: "${rm.detail}". This cannot be undone. Switch to 完全访问 to run it deliberately.`,

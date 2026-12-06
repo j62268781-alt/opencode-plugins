@@ -292,9 +292,9 @@ test("a destructive shell command is forbidden or handed to the reviewer", async
   const asks = await setup()
   for (const command of [
     "rm -rf *",
-    "rm -rf ./tmp",
+    "rm -rf ./src",
     "rm -f notes.txt",
-    "rm -r -f ./build",
+    "rm -r -f ./app",
     "git branch -D feature",
     "chown -R a b",
     "gh repo create acme/app --public",
@@ -1003,8 +1003,12 @@ test("rm flags are read as tokens, so order and quoting cannot hide a forced del
   for (const command of ["rm -rf /", "rm -r -f /", "rm / -rf", "rm --force -r /", "/bin/rm -fr /"]) {
     assertEffect(command, "deny")
   }
-  for (const command of ["rm -rf ./tmp", "rm -f notes.txt", "rm -r -f ./build", "env X=1 rm -f a.txt"]) {
+  for (const command of ["rm -rf ./src", "rm -f notes.txt", "rm -r -f ./app", "env X=1 rm -f a.txt"]) {
     assertEffect(command, "ask")
+  }
+  // A build artifact is regenerable, so deleting it is routine.
+  for (const command of ["rm -rf ./tmp", "rm -rf node_modules", "rm -rf dist build", "rm -rf /tmp/x"]) {
+    assertEffect(command, undefined)
   }
   // Everything after `--` is a path, so `-f` is a file name and not a flag.
   assertEffect("rm -- -f", undefined)

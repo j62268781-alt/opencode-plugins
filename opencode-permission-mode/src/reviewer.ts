@@ -32,6 +32,8 @@ export interface ReviewerSettings {
   readonly classifyAllShell: boolean
   /** Allow routine test/build commands (`npm test`, `npm run build`, `pytest`) without a review. */
   readonly allowRoutine: boolean
+  /** Extra directories whose forced deletion is routine, on top of the built-in set. */
+  readonly safeDelete: readonly string[]
 }
 
 export interface ReviewContext {
@@ -222,6 +224,19 @@ function reasoningEffort(value: unknown): string | undefined {
   return text && REASONING_EFFORTS.has(text) ? text : undefined
 }
 
+/** Directory names a forced delete may remove without a review, on top of the built-in set. */
+function safeDeleteNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const names: string[] = []
+  for (const item of value.slice(0, 50)) {
+    if (typeof item !== "string") continue
+    const name = item.trim().replace(/^\.\//, "").replace(/[\\/]+$/, "").toLowerCase()
+    if (!name || name.includes("..") || /[\\/]/.test(name)) continue
+    names.push(name)
+  }
+  return names
+}
+
 export function reviewerSettings(options: unknown): ReviewerSettings {
   const value = isRecord(options) ? options : {}
   const configured = isRecord(value.reviewer) ? value.reviewer : {}
@@ -240,6 +255,7 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
     classifyAllShell: autoMode?.classifyAllShell === true,
     // On unless the user turns it off; a project script name is still checked.
     allowRoutine: autoMode?.allowRoutine !== false,
+    safeDelete: safeDeleteNames(autoMode?.safeDelete),
   }
 }
 

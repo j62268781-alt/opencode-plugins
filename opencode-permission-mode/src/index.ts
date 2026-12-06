@@ -249,7 +249,7 @@ export default Plugin.define({
           allow(fingerprint)
           return
         }
-        const guard = destructiveGuard(resources, (await getReviewContext()).latest)
+        const guard = destructiveGuard(resources, (await getReviewContext()).latest, reviewConfig.safeDelete)
         // A recoverable destructive action is judged by the reviewer, not by a rule
         // that would have to know every command; only a canonical catastrophe is
         // forbidden here, without a model in the loop.
