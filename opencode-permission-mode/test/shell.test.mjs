@@ -37,3 +37,11 @@ test("write targets are extracted for the boundary checks", () => {
   assert.equal(writesProtectedPath("D:/proj", "echo x >> package.json"), "package.json")
   assert.equal(writesProtectedPath("D:/proj", "echo x > notes.txt"), undefined)
 })
+
+test("write targets come from the AST, not quoted text", () => {
+  assert.equal(writesOutsideWorkspace("D:/proj", "if ls; then cp a ../outside/b; fi"), "../outside/b")
+  assert.equal(writesOutsideWorkspace("D:/proj", "sed -i s/a/b/ ../outside/x"), "../outside/x")
+  assert.equal(writesProtectedPath("D:/proj", 'git commit -m "cp a package.json"'), undefined)
+  assert.equal(writesProtectedPath("D:/proj", "Set-Content -Path package.json -Value hi"), "package.json")
+  assert.equal(writesProtectedPath("D:/proj", "Remove-Item -Force package.json"), "package.json")
+})

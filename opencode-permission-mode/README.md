@@ -65,10 +65,12 @@ rejecting leaves the counters as they are.
 
 - Bash commands are parsed with [`unbash`](https://github.com/webpro-nl/unbash): synchronous,
   zero-dependency, about 26 KB gzip, a real AST for compound commands, pipelines, redirects and
-  wrapper scripts. PowerShell and `cmd` still use the conservative tokenizer because unbash does
-  not parse them; Qwen uses tree-sitter for both. A command is only read-only when every parsed
-  command is literal and no redirect writes a file; a dynamic word (`$cmd`, `$(...)`) or a
-  non-harmless redirect falls through to the normal gate instead of being proven safe.
+  wrapper scripts. Write targets are read from the same AST (redirect targets plus writer-command
+  arguments); the regex fallback is used only when unbash cannot parse the command. PowerShell and
+  `cmd` keep the conservative tokenizer because unbash does not parse them; Qwen uses tree-sitter
+  for both. A command is only read-only when every parsed command is literal and no redirect
+  writes a file; a dynamic word (`$cmd`, `$(...)`) or a non-harmless redirect falls through to the
+  normal gate instead of being proven safe.
 - OpenCode V2 has no `lsp` / `todo` permission action.
 - Over-broad allow rules are not honored as bypasses: tool-level or interpreter-wildcard
   Bash/Monitor, any Agent, and any Skill allow are treated as broad. Concrete rules do bypass.

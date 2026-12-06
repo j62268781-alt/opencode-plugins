@@ -357,18 +357,71 @@ function stripQuoted(command: string): string {
 /** Commands whose non-flag arguments name a file they create or replace. */
 const WRITER = /^(?:cp|mv|install|rsync|rm|rmdir|tee|touch|truncate|sed|dd|set-content|add-content|out-file|export-csv|export-clixml|new-item|copy-item|move-item|rename-item|remove-item)(?:\.exe)?$/i
 
-function writeTargets(command: string): string[] {
+/** PowerShell cmdlets whose first path argument is the write target. */
+const POWERSHELL_WRITER = /^(?:set-content|add-content|out-file|export-csv|export-clixml|new-item|copy-item|move-item|rename-item|remove-item)(?:\.exe)?$/i
+const POWERSHELL_PATH_FLAG = /^(?:-path|-filepath|-literalpath|-destination)$/i
+
+function addTarget(targets: string[], value: string | undefined): void {
+  if (!value) return
+  const cleaned = value.replace(/^["']/, "").replace(/["']$/, "")
+  if (!cleaned || cleaned.startsWith("&") || cleaned.startsWith("-")) return
+  if (cleaned.toLowerCase() === "$null" || cleaned === "NUL") return
+  targets.push(cleaned)
+}
+
+/** Write targets read from the Bash AST: redirects, writer commands and their arguments. */
+function writeTargetsFromCommands(commands: readonly Command[]): string[] {
   const targets: string[] = []
-  const add = (value: string | undefined) => {
-    if (!value) return
-    const cleaned = value.replace(/^["']/, "").replace(/["']$/, "")
-    if (!cleaned || cleaned.startsWith("&") || cleaned.startsWith("-")) return
-    if (cleaned.toLowerCase() === "$null") return
-    targets.push(cleaned)
+  for (const cmd of commands) {
+    for (const redirect of cmd.redirects) {
+      if (redirect.type !== "Redirect") continue
+      if (!redirect.operator.includes(">") || harmlessRedirect(redirect)) continue
+      addTarget(targets, redirect.target?.value)
+    }
+
+    const root = (cmd.name?.value ?? "").toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")
+    const args = cmd.args.flatMap((arg) => (arg.type === "Word" ? [arg.value] : []))
+
+    if (root === "curl" || root === "wget" || root === "iwr" || root === "irm" || root === "invoke-webrequest") {
+      for (let index = 0; index < args.length; index++) {
+        if (/^(?:-o|--output|-outfile)$/i.test(args[index]!)) addTarget(targets, args[index + 1])
+      }
+      continue
+    }
+    if (root === "dd") {
+      for (const arg of args) if (/^of=/i.test(arg)) addTarget(targets, arg.slice(3))
+      continue
+    }
+    if (POWERSHELL_WRITER.test(root)) {
+      const flagIndex = args.findIndex((arg) => POWERSHELL_PATH_FLAG.test(arg))
+      if (flagIndex >= 0) {
+        addTarget(targets, args[flagIndex + 1])
+      } else {
+        // First positional argument is the path; copy/move also name a destination.
+        const positional = args.filter((arg) => !arg.startsWith("-"))
+        addTarget(targets, positional[0])
+        if (root === "copy-item" || root === "move-item" || root === "rename-item") addTarget(targets, positional[1])
+      }
+      continue
+    }
+    if (!WRITER.test(root)) continue
+    // `sed -i` rewrites the file it names; without `-i` it is not a write.
+    if (root === "sed" && !args.some((arg) => /^-i/.test(arg))) continue
+    if (root === "tee") {
+      addTarget(targets, args.find((arg) => !arg.startsWith("-")))
+      continue
+    }
+    for (const arg of args) if (!arg.startsWith("-")) addTarget(targets, arg)
   }
+  return targets
+}
+
+/** Regex fallback for a command unbash cannot parse (PowerShell-only syntax, cmd). */
+function writeTargetsFromText(command: string): string[] {
+  const targets: string[] = []
   // Redirect targets can be quoted and may sit anywhere in a line.
   for (const match of command.matchAll(/(?:^|[^&>])\d?>>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)) {
-    add(match[1] ?? match[2] ?? match[3])
+    addTarget(targets, match[1] ?? match[2] ?? match[3])
   }
   // A writer is only a writer at the start of a segment, so a quoted message that
   // mentions `rm` or `cp` is not read as a command.
@@ -379,24 +432,28 @@ function writeTargets(command: string): string[] {
     const args = tokens.slice(1)
     if (root === "curl" || root === "wget" || root === "iwr" || root === "irm" || root === "invoke-webrequest") {
       for (let index = 0; index < args.length; index++) {
-        if (/^(?:-o|--output|-outfile)$/i.test(args[index]!)) add(args[index + 1])
+        if (/^(?:-o|--output|-outfile)$/i.test(args[index]!)) addTarget(targets, args[index + 1])
       }
       continue
     }
     if (root === "dd") {
-      for (const arg of args) if (/^of=/i.test(arg)) add(arg.slice(3))
+      for (const arg of args) if (/^of=/i.test(arg)) addTarget(targets, arg.slice(3))
       continue
     }
     if (!WRITER.test(root)) continue
-    // `sed -i` rewrites the file it names; without `-i` it is not a write.
     if (root === "sed" && !args.some((arg) => /^-i/.test(arg))) continue
     if (root === "tee") {
-      add(args.find((arg) => !arg.startsWith("-")))
+      addTarget(targets, args.find((arg) => !arg.startsWith("-")))
       continue
     }
-    for (const arg of args) if (!arg.startsWith("-")) add(arg)
+    for (const arg of args) if (!arg.startsWith("-")) addTarget(targets, arg)
   }
   return targets
+}
+
+function writeTargets(command: string): string[] {
+  const commands = parsedCommands(command)
+  return commands ? writeTargetsFromCommands(commands) : writeTargetsFromText(command)
 }
 
 function expandHome(target: string): string {
