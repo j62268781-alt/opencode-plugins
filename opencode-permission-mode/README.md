@@ -183,6 +183,8 @@ The old top-level keys (`reviewModel`, `fastModel`, `reviewTimeoutMs`, `reviewCo
 `reviewerHints`) are ignored, as are `reviewer.timeoutMs`, `reviewer.stage1TimeoutMs` and
 `reviewer.guardian`. Run
 `opencode api get '/api/model?types=decision'` to list the System One models available on the server.
+A gateway-served decision model (an id under `qwen-decision/`) works even when that catalog does not
+list it: the plugin routes it by id, so `reviewer.stage1` can name a model the UI never offers.
 
 ### Denial log and retry
 

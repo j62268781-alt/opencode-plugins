@@ -797,10 +797,17 @@ export default Plugin.define({
           return
         }
         if (second.verdict === "allow") {
-          allow(fingerprint, "reviewer", "reviewer", reviewerInfo("stage2", "allow", stage2Model))
+          allow(fingerprint, "reviewer", "reviewer", {
+            ...reviewerInfo("stage2", "allow", stage2Model),
+            // The denial that started this review, so the log shows what the fast pass said.
+            firstStage: reviewerInfo("stage1", first, stage1Model),
+          })
           return
         }
-        denyWith(second.reason, reviewerInfo("stage2", "deny", stage2Model))
+        denyWith(second.reason, {
+          ...reviewerInfo("stage2", "deny", stage2Model),
+          firstStage: reviewerInfo("stage1", first, stage1Model),
+        })
       } catch (error) {
         unavailableFrom(error)
       }
