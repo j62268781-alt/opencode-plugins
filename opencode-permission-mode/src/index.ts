@@ -383,12 +383,19 @@ export default Plugin.define({
         denial.set(sessionID, recordUnavailable(state()))
         ask("review-unavailable", unavailableMessage(detail), { outcome: "unavailable", reason: detail })
       }
-      /** Which model said what, so the log explains a surprising reviewer verdict. */
-      const reviewerInfo = (stage: "session" | "stage1" | "stage2", verdict: "allow" | "deny", model: ReviewModel) => ({
-        stage,
-        verdict,
-        model: `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`,
-      })
+      /**
+       * Which model said what, keyed by the stage that said it. The returned object
+       * is a snapshot: a stage-2 log still carries the stage-1 verdict that sent it
+       * there, so a decision model's own judgement stays visible afterwards.
+       */
+      const reviewStages: Record<string, { verdict: "allow" | "deny"; model: string }> = {}
+      const reviewerInfo = (stage: "session" | "stage1" | "stage2", verdict: "allow" | "deny", model: ReviewModel) => {
+        reviewStages[stage] = {
+          verdict,
+          model: `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`,
+        }
+        return { ...reviewStages }
+      }
       // The same action with the same arguments; retrying it exactly is how the agent asks for a review.
       const fingerprint = safe([event.action, resources, event.metadata ?? null])
       let cachedContext: ReviewContext | undefined
@@ -782,6 +789,7 @@ export default Plugin.define({
         return
       }
       trace("reviewer verdict", { stage1: first })
+      reviewerInfo("stage1", first, stage1Model)
       if (first === "allow") {
         allow(fingerprint, "reviewer", "reviewer", reviewerInfo("stage1", "allow", stage1Model))
         return
@@ -797,17 +805,10 @@ export default Plugin.define({
           return
         }
         if (second.verdict === "allow") {
-          allow(fingerprint, "reviewer", "reviewer", {
-            ...reviewerInfo("stage2", "allow", stage2Model),
-            // The denial that started this review, so the log shows what the fast pass said.
-            firstStage: reviewerInfo("stage1", first, stage1Model),
-          })
+          allow(fingerprint, "reviewer", "reviewer", reviewerInfo("stage2", "allow", stage2Model))
           return
         }
-        denyWith(second.reason, {
-          ...reviewerInfo("stage2", "deny", stage2Model),
-          firstStage: reviewerInfo("stage1", first, stage1Model),
-        })
+        denyWith(second.reason, reviewerInfo("stage2", "deny", stage2Model))
       } catch (error) {
         unavailableFrom(error)
       }

@@ -201,8 +201,12 @@ default**, because it records command lines; turn it on while you evaluate:
   16 MB, keeping one previous generation, and a failing disk never changes a decision.
 - One JSON object per line. `type: "decision"` records `id`, `ts`, `sessionID`, `action`,
   `commands`, `outcome` (`allow` / `ask` / `deny` / `unavailable`), `gate`, `reason`, `mode`,
-  `agent`, `source` (`deterministic` / `reviewer` / `fallback` / `user`), the reviewer
-  `{ stage, verdict, model }` when a model decided, and `directory`.
+  `agent`, `source` (`deterministic` / `reviewer` / `fallback` / `user`), the reviewer verdicts, and
+  `directory`. `reviewer` is keyed by the stage that judged the call — `stage1`, `stage2`, or
+  `session` for the fallback review after a stage-1 deadline — and each entry is
+  `{ verdict, model }`, e.g. `{"stage1": {"verdict": "deny", …}, "stage2": {"verdict": "deny", …}}`.
+  A stage-2 record keeps the stage-1 verdict that sent it there, so a decision model's own
+  judgement stays visible after the review that followed. These are log keys, not settings.
   `type: "reply"` records your answer (`once` / `always` / `reject`) against the `decisionID` it
   answered.
 - Only non-allow outcomes are written unless `log.includeAllowed` is on. `unavailable` means the

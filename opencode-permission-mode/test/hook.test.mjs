@@ -900,7 +900,8 @@ test("a denied call is logged, and approving it on retry puts it in the trusted 
   assert.equal(denied.outcome, "deny")
   assert.equal(denied.gate, "reviewer")
   assert.deepEqual(denied.commands, [SCRIPT])
-  assert.equal(denied.reviewer.stage, "stage2")
+  assert.equal(denied.reviewer.stage1.verdict, "deny")
+  assert.equal(denied.reviewer.stage2.verdict, "deny")
 
   const approved = await rpc.allowRetry({ sessionID: SESSION, id: denied.id })
   assert.deepEqual(approved.commands, [SCRIPT])
