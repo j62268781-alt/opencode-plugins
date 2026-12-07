@@ -25,6 +25,15 @@ broad rule cannot; see below.
 - Sensitive reads: credentials (`~/.ssh/id_rsa`, `*.pem`, …) and `.env` files.
 - A shell command that is read-only, or is not a destructive action or an opaque script:
   `git push`, `git commit`, `rm -rf ./tmp`, `sort -o file`, a redirect into the workspace, etc.
+  A printing `sed` (`sed -n '1,20p' file`) and `sleep` count as read-only; `sed -i` and a script
+  that can write or run something (`w`, `e`, `s///e`) do not.
+- A chain of independent commands when every command in it is safe on its own, such as
+  `npm test 2>&1 | grep -E 'pass|fail'` or `git status && git log --oneline -1`. The line is
+  split at its top level, so each `|`, `&&`, `||` or `;` element is judged separately, and a
+  chain whose elements are all reads, routine checks or trusted commands needs no reviewer. A
+  block, loop, `!` negation, subshell, command substitution or backtick is one decision and is
+  left whole for the reviewer. One element that is not safe sends the entire line to the
+  reviewer, so a destructive or protected write in a chain still meets the guards above.
 - A **concrete** `allow` rule from the agent config, even for a shell script. It does not bypass
   a protected write, `git commit --amend`, or `classifyAllShell`. Broad rules never bypass:
   - any `Agent` or `Skill` allow;
@@ -221,9 +230,9 @@ default**, because it records command lines; turn it on while you evaluate:
 - Only non-allow outcomes are written unless `log.includeAllowed` is on. `unavailable` means the
   reviewer failed or timed out, not that the action was judged.
 - `gate` names the branch that decided the call: `concrete-allow-rule`, `edit-inside`, `read-only`,
-  `routine`, `configured-rule`, `trusted`, `plain-shell`, `outside-write`, `scratch-write`,
-  `destructive`, `self-approval`, `reviewer`, `fallback` (denial counters), `review-unavailable`,
-  `user-retry`, `other`.
+  `routine`, `segments`, `configured-rule`, `trusted`, `plain-shell`, `outside-write`,
+  `scratch-write`, `destructive`, `self-approval`, `reviewer`, `fallback` (denial counters),
+  `review-unavailable`, `user-retry`, `other`.
 
 Read it without leaving the terminal:
 

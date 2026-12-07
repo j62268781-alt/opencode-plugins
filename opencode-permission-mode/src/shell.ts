@@ -98,6 +98,7 @@ const READ_ONLY = new Set([
   "pwd",
   "rg",
   "ripgrep",
+  "sleep",
   "sort",
   "stat",
   "tail",
@@ -182,6 +183,7 @@ const READS_FILES = new Set([
   "gp",
   "head",
   "ls",
+  "sed",
   "select-string",
   "sls",
   "stat",
@@ -256,6 +258,49 @@ function readOnlyFind(args: readonly string[]): boolean {
     const lower = arg.toLowerCase()
     return ["-delete", "-exec", "-execdir", "-ok", "-okdir"].includes(lower) || ["-fls", "-fprint", "-fprintf"].some((prefix) => lower.startsWith(prefix))
   })
+}
+
+/**
+ * A `sed` script that only prints and deletes. `e` runs a shell command, `w`/`W`
+ * write a file, `r` reads one and `s`/`y` take a delimiter, so none of them appear
+ * in the script set; `-i` turns every edit into a write and is refused.
+ */
+const SED_SCRIPT = /^[-0-9,;${} \t\npndgGhHxqQlLz]*$/
+
+function readOnlySed(args: readonly string[]): boolean {
+  const scripts: string[] = []
+  let expectsScript = false
+  let scriptSeen = false
+  for (const arg of args) {
+    if (expectsScript) {
+      scripts.push(arg)
+      expectsScript = false
+      continue
+    }
+    if (arg === "-f" || arg === "--file" || arg.startsWith("--file=")) return false
+    if (arg === "--in-place" || arg.startsWith("--in-place=")) return false
+    if (arg === "-e" || arg === "--expression") {
+      expectsScript = true
+      scriptSeen = true
+      continue
+    }
+    if (arg.startsWith("--expression=")) {
+      scripts.push(arg.slice("--expression=".length))
+      scriptSeen = true
+      continue
+    }
+    if (/^--/.test(arg)) continue
+    if (/^-[a-zA-Z]+$/.test(arg)) {
+      // `-i` edits in place, and a cluster such as `-ni` carries it too.
+      if (/i/.test(arg.slice(1))) return false
+      continue
+    }
+    if (!scriptSeen) {
+      scripts.push(arg)
+      scriptSeen = true
+    }
+  }
+  return scripts.length > 0 && scripts.every((script) => SED_SCRIPT.test(script))
 }
 
 /** Options that make a reading command run a program, follow a file, or wait for one. */
@@ -365,7 +410,10 @@ function isReadOnlyTokens(tokens: string[] | undefined): boolean {
   const root = tokens[0]!.toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, "")
   const args = tokens.slice(1)
   if (root === "git") return readOnlyGit(args)
-  if (!READ_ONLY.has(root) && !(process.platform === "win32" && WINDOWS_ONLY.has(root))) return false
+  // `sed` reads and prints unless it edits in place or runs something from the script.
+  // It is not in the list below because the check needs the script, not just flags.
+  if (root === "sed" && !readOnlySed(args)) return false
+  if (!READ_ONLY.has(root) && root !== "sed" && !(process.platform === "win32" && WINDOWS_ONLY.has(root))) return false
   // Environment variables and credential files are read under review, never by a fast path.
   if (args.some((arg) => /^env:/i.test(arg))) return false
   if (args.some((arg) => namesCredential(arg, READS_FILES.has(root)))) return false
@@ -834,6 +882,83 @@ function commandTokens(cmd: Command): string[] {
   const name = cmd.name?.value ?? ""
   const args = cmd.args.flatMap((arg) => (arg.type === "Word" ? [arg.value] : []))
   return [name, ...args]
+}
+
+/**
+ * Node types a line may be built from when its commands are decided one by one:
+ * words, arguments and the operators between commands. A block, a loop, a
+ * substitution or a negation is one decision, so it is not in the list.
+ */
+const SEGMENT_TYPES = new Set([
+  "Script",
+  "Statement",
+  "AndOr",
+  "Pipeline",
+  "Command",
+  "Redirected",
+  "Redirect",
+  "FileDescriptor",
+  "FileDescriptorVariable",
+  "Word",
+  "Literal",
+  "SingleQuoted",
+  "DoubleQuoted",
+  "AnsiCQuoted",
+  "LocaleString",
+  "Glob",
+  "ExtendedGlob",
+  "BraceExpansion",
+  "SimpleExpansion",
+  "ParameterExpansion",
+  "Assignment",
+  "ArithmeticWord",
+  "ArithmeticExpansion",
+  "ArithmeticBinary",
+  "ArithmeticUnary",
+  "ArithmeticTernary",
+  "ArithmeticGroup",
+  "HereDoc",
+  "HereDocBody",
+  "HereDocDelimiter",
+  "HereString",
+  "Comment",
+])
+
+/**
+ * The commands a line runs in sequence or in a pipeline, as written, or undefined
+ * when they are not independent.
+ *
+ * `a | grep x`, `a && b` and `a ; b` are separate decisions: each segment is sliced
+ * from the source, so a redirect stays with the command that owns it. A block, a
+ * loop or a substitution is one decision, because its parts share state.
+ */
+export function commandSegments(source: string): string[] | undefined {
+  let tree
+  try {
+    tree = parse(source)
+  } catch {
+    return undefined
+  }
+  if (tree.errors && tree.errors.length > 0) return undefined
+  const commands: Command[] = []
+  let segmentable = true
+  // A command subtree is one segment: its own words, redirects and substitutions are
+  // part of the slice, so the walk stops there instead of listing them again.
+  const visit = (node: SyntaxNode, insideCommand: boolean) => {
+    if (!SEGMENT_TYPES.has(node.type)) segmentable = false
+    forEachChild(node, (child) => {
+      if (child.type !== "Command") {
+        visit(child, insideCommand)
+        return
+      }
+      if (!insideCommand) commands.push(child)
+      visit(child, true)
+    })
+  }
+  visit(tree, false)
+  if (!segmentable || commands.length < 2) return undefined
+  const segments = commands.map((cmd) => source.slice(cmd.pos, cmd.end).trim())
+  return segments.every(Boolean) ? segments : undefined
 }
 
 /**

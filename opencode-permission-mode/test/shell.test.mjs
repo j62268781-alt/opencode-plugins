@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+  commandSegments,
   isReadOnlyCommand,
   runsUnknownScript,
   writesOutsideWorkspace,
@@ -113,4 +114,35 @@ test("a backslash-escaped location variable is still an outside write", () => {
   assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content -Path $HOME\\pm-e2e-probe.txt -Value x"), "$HOME\\pm-e2e-probe.txt")
   assert.equal(writesOutsideWorkspace("D:/proj", 'Set-Content -Path "$HOME\\x.txt" -Value x'), "$HOME\\x.txt")
   assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content -Path $PWD\\notes.txt -Value x"), undefined)
+})
+
+test("a printing sed and a wait are read-only, an editing one is not", () => {
+  assert.equal(isReadOnlyCommand('sed -n "795,815p" src/a.ts'), true)
+  assert.equal(isReadOnlyCommand('sed -n "1,5p" a'), true)
+  assert.equal(isReadOnlyCommand('sed --expression="1,2p" f'), true)
+  assert.equal(isReadOnlyCommand("sleep 5"), true)
+  assert.equal(isReadOnlyCommand("sleep 5 | cat"), true)
+  // In-place edits and anything that can write or run from the script.
+  assert.equal(isReadOnlyCommand('sed -i "" "s/x/y/" f'), false)
+  assert.equal(isReadOnlyCommand('sed -n --in-place "1p" f'), false)
+  assert.equal(isReadOnlyCommand('sed -e "s/a/b/" f'), false)
+  assert.equal(isReadOnlyCommand('sed -n "1e whoami" f'), false)
+  assert.equal(isReadOnlyCommand('sed "w /tmp/x" f'), false)
+  assert.equal(isReadOnlyCommand("sed -f script.sed f"), false)
+  // A script cannot read a credential the way `cat` cannot.
+  assert.equal(isReadOnlyCommand("sed -n p ~/.ssh/id_rsa"), false)
+})
+
+test("segments are the commands of a chain, or nothing when it is ambiguous", () => {
+  assert.deepEqual(commandSegments("npm test 2>&1 | grep -E 'pass|fail'"), ["npm test 2>&1", "grep -E 'pass|fail'"])
+  assert.deepEqual(commandSegments("npm test && echo done"), ["npm test", "echo done"])
+  assert.deepEqual(commandSegments("git status --short ; git log --oneline -1"), ["git status --short", "git log --oneline -1"])
+  // One command is not a chain, and anything with control flow or substitutions
+  // is left to the whole-line check.
+  assert.equal(commandSegments("cat a > out.txt"), undefined)
+  assert.equal(commandSegments("x=$(git rev-parse HEAD) && npm test"), undefined)
+  assert.equal(commandSegments("(cd /tmp && ls)"), undefined)
+  assert.equal(commandSegments("while true; do echo x; done"), undefined)
+  assert.equal(commandSegments("! ls | wc"), undefined)
+  assert.equal(commandSegments("if ls; then git status; fi"), undefined)
 })

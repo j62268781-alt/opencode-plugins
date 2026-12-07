@@ -1373,3 +1373,38 @@ test("routine test commands skip the reviewer, arbitrary scripts do not", async 
   const strict = await setup("auto", { options: { autoMode: { classifyAllShell: true } } })
   assert.equal(await reviewed(strict.hook, strict.calls, "shell", ["npm test"]), "reviewer")
 })
+
+test("a chain is allowed when every command in it is safe on its own", async () => {
+  const { hook, calls, rpc } = await setup("auto")
+  assert.equal((await outcome(hook, "shell", ["npm test && echo done"])).effect, "allow")
+  assert.equal((await outcome(hook, "shell", ["npm run build ; git log --oneline -1"])).effect, "allow")
+  assert.equal((await outcome(hook, "shell", ["npm test 2>&1 | grep -E 'pass|fail'"])).effect, "allow")
+  // Nothing was asked of the reviewer.
+  assert.equal(calls.decisions.length, 0)
+  assert.equal((await rpc.recent({})).findLast((record) => record.gate === "segments").outcome, "allow")
+})
+
+test("a chain with one unknown command is judged as a whole", async () => {
+  for (const command of ["npm test && node app.js", "npm test | python3 -c 'print(1)'"]) {
+    const { hook, calls, rpc } = await setup("auto", { decisions: ["allow"] })
+    assert.equal((await outcome(hook, "shell", [command])).effect, "allow")
+    // The chain went to the reviewer rather than being split.
+    assert.ok(calls.decisions.length > 0)
+    assert.equal((await rpc.recent({})).findLast((record) => record.type === "decision").gate, "reviewer")
+  }
+})
+
+test("classifying every shell call skips the per-command allowance", async () => {
+  const { hook, calls, rpc } = await setup("auto", { decisions: ["allow"], options: { autoMode: { classifyAllShell: true } } })
+  assert.equal((await outcome(hook, "shell", ["npm test && echo done"])).effect, "allow")
+  assert.notEqual((await rpc.recent({})).findLast((record) => record.type === "decision").gate, "segments")
+  assert.ok(calls.decisions.length > 0)
+})
+
+test("a resource without a chain is judged on its own in a multi-command call", async () => {
+  const { hook, calls, rpc } = await setup("auto")
+  const result = await outcome(hook, "shell", ["sed -n '1,3p' a.ts", "npm test | grep -E 'pass|fail'"])
+  assert.equal(result.effect, "allow")
+  assert.equal(calls.decisions.length, 0)
+  assert.equal((await rpc.recent({})).findLast((record) => record.type === "decision").gate, "segments")
+})

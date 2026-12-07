@@ -10,13 +10,15 @@
  */
 
 const SHELL_SYNTAX = /[;|&<>`$(){}\n\r]/
+/** `2>&1` duplicates a file descriptor; it opens and writes no file. */
+const FD_DUPLICATION = /\d*[<>]&\d+/g
 /** Script names that mean "check the code", never "publish or deploy it". */
 const SAFE_SCRIPT = new Set(["test", "lint", "build", "typecheck", "type-check", "check", "compile"])
 const MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"])
 const PYTHON = new Set(["python", "python3", "python2", "py"])
 
 export function isRoutineCommand(command: string): boolean {
-  const text = command.trim()
+  const text = command.trim().replace(FD_DUPLICATION, "")
   if (!text || SHELL_SYNTAX.test(text)) return false
   const words = text.split(/\s+/)
   const [head, sub, third] = words

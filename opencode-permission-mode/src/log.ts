@@ -34,6 +34,7 @@ export type DecisionGate =
   | "fallback"
   | "review-unavailable"
   | "user-retry"
+  | "segments"
   | "scratch-write"
   | "self-approval"
   | "other"

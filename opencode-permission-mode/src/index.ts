@@ -9,6 +9,7 @@ import { isRoutineCommand } from "./routine.js"
 import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isProtectedWrite, resolve, scratchRoots, underScratch } from "./paths.js"
 import {
+  commandSegments,
   isReadOnlyCommand,
   runsUnknownScript,
   selfApprovalTarget,
@@ -588,6 +589,32 @@ export default Plugin.define({
         if (!reviewConfig.classifyAllShell && !protectedShell && !reviewDestructive && !resources.some((resource) => runsUnknownScript(resource))) {
           trace("allow: shell without a script or protected write")
           allow(fingerprint, "plain-shell")
+          return
+        }
+        // A line of independent commands is decided command by command: a pipeline or
+        // an `&&` list of reads, routine checks and trusted commands needs no reviewer,
+        // and the one command that does still reaches it. A block, a loop or a
+        // substitution is one decision and is left below.
+        const segmentIsSafe = (segment: string) =>
+          isReadOnlyCommand(segment) ||
+          (reviewConfig.allowRoutine && isRoutineCommand(segment)) ||
+          isTrustedCommand(segment, trusted) ||
+          isTrustedCommand(segment, approved.get(sessionID) ?? [])
+        // The tool already splits a `;` list into one resource per command, so a
+        // resource without a chain is judged on its own.
+        const resourceIsSafe = (resource: string) => {
+          const segments = commandSegments(resource)
+          return segments === undefined ? segmentIsSafe(resource) : segments.every(segmentIsSafe)
+        }
+        if (
+          !reviewConfig.classifyAllShell &&
+          !protectedShell &&
+          !reviewDestructive &&
+          resources.length > 0 &&
+          resources.every(resourceIsSafe)
+        ) {
+          trace("allow: every segment is safe", { resources })
+          allow(fingerprint, "segments")
           return
         }
         trace("review: shell", { protectedShell, resources })
