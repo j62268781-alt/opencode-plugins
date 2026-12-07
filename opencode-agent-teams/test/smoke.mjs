@@ -1,0 +1,164 @@
+// Engine smoke test against the built server part with a fake host ctx (no model, no opencode).
+// Run: node test/smoke.mjs   (after `npm run build:server`)
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+
+const ws = await mkdtemp(join(tmpdir(), "agent-teams-smoke-"));
+const sessions = new Map();
+const prompts = [];
+const events = [];
+const tools = new Map();
+let seq = 0;
+let rpcHandlers;
+
+const registration = { dispose: async () => {} };
+const ctx = {
+  location: { directory: ws },
+  // Never touch the real user config dir from the smoke test.
+  options: { installAgents: false },
+  agent: { async get() { throw new Error("no such agent"); }, async reload() {} },
+  session: {
+    async switchAgent() { return {}; },
+    async create(input) { const id = `s${++seq}`; sessions.set(id, { id, ...input }); return { id }; },
+    async get({ sessionID }) { return sessions.get(sessionID); },
+    async prompt(input) { prompts.push(input); return { messageID: `m${prompts.length}` }; },
+    async interrupt() { return {}; },
+    async hook() { return registration; },
+  },
+  event: { subscribe() { return { [Symbol.asyncIterator]() { return { next: () => new Promise(() => {}) }; } }; } },
+  tool: { async transform(cb) { cb({ add(tool) { tools.set(tool.name, tool); } }); return registration; }, async hook() { return registration; } },
+  permission: { async hook() { return registration; } },
+  rpc: { async register(_def, handlers) { rpcHandlers = handlers; return { events: { async emit(name, data) { events.push([name, data]); } } }; } },
+  command: { async transform() { return registration; } },
+};
+
+const plugin = (await import("../dist/server/index.js")).default;
+const cleanup = await plugin.setup(ctx);
+const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+
+async function call(name, sessionID, input = {}) {
+  const tool = tools.get(name);
+  assert.ok(tool, `tool ${name} registered`);
+  const result = await tool.execute(input, { sessionID, agent: "build", messageID: "m0" });
+  return JSON.parse(result.content);
+}
+const team = async () => JSON.parse(await readFile(join(ws, ".agent-teams", "demo", "team.json"), "utf8"));
+const memberSession = (name) => [...sessions.values()].find((s) => s.metadata?.["agent-teams"]?.member === name)?.id;
+const assignmentsTo = (sessionID) => prompts.filter((p) => p.sessionID === sessionID && p.text?.startsWith("AgentTeams task assignment"));
+const rpcCtx = () => ({ signal: new AbortController().signal, error: {} });
+
+// 1. captain drafts a team (gate chain seeded) --------------------------------
+const created = await call("agent_teams_create", "cap", { name: "demo", description: "Build a login page", members: [{ name: "frontend" }, { name: "backend" }, { name: "reviewer" }] });
+assert.equal(created.phase, "staged");
+assert.deepEqual(created.tasks.map((t) => t.kind), ["requirements", "implementation", "verification", "review", "integration"]);
+assert.equal(created.tasks[4].assignee, "captain");
+
+// one team per captain
+await assert.rejects(call("agent_teams_create", "cap", { name: "other", description: "x", members: [{ name: "a" }] }), /already leads/);
+
+// only participants may use member tools
+await assert.rejects(call("agent_teams_claim_task", "stranger", { teamId: "demo", taskId: "t1" }), /does not participate/);
+
+// 2. approve spawns members and dispatches the first ready task -----------------
+const approved = await call("agent_teams_approve", "cap", {});
+assert.equal(approved.ok, true);
+assert.equal(approved.spawned.length, 3);
+assert.ok(approved.spawned.every((m) => m.sessionID));
+await tick();
+let state = await team();
+assert.equal(state.phase, "running");
+assert.equal(state.tasks[0].status, "claimed", "t1 dispatched by the scheduler");
+assert.equal(state.tasks[0].assignee, "frontend");
+const frontend = memberSession("frontend");
+assert.equal(assignmentsTo(frontend).length, 1);
+assert.match(assignmentsTo(frontend)[0].text, /task_id: t1/);
+
+// stale attempt fencing
+await assert.rejects(call("agent_teams_update_task", frontend, { teamId: "demo", taskId: "t1", attemptId: "bogus", status: "in_progress" }), /stale attempt/);
+
+// 3. drive the chain: requirements → implementation → verification (fails) -------
+const attempt = state.tasks[0].attemptId;
+await call("agent_teams_update_task", frontend, { teamId: "demo", taskId: "t1", attemptId: attempt, status: "in_progress" });
+await assert.rejects(call("agent_teams_update_task", frontend, { teamId: "demo", taskId: "t1", attemptId: attempt, status: "completed", output: "done" }), /verdict=pass/);
+await call("agent_teams_update_task", frontend, { teamId: "demo", taskId: "t1", attemptId: attempt, status: "completed", output: "spec", verdict: "pass" });
+await tick();
+state = await team();
+assert.equal(state.tasks[1].status, "claimed", "implementation dispatched after requirements completed");
+const impl = state.tasks[1];
+const implSession = memberSession(impl.assignee);
+await call("agent_teams_update_task", implSession, { teamId: "demo", taskId: "t2", attemptId: impl.attemptId, status: "in_progress" });
+await call("agent_teams_update_task", implSession, { teamId: "demo", taskId: "t2", attemptId: impl.attemptId, status: "completed", output: "implemented", changedPaths: ["src/a.ts"] });
+await tick();
+state = await team();
+assert.equal(state.tasks[2].status, "claimed", "verification dispatched");
+const ver = state.tasks[2];
+await call("agent_teams_update_task", memberSession(ver.assignee), { teamId: "demo", taskId: "t3", attemptId: ver.attemptId, status: "in_progress" });
+await call("agent_teams_update_task", memberSession(ver.assignee), { teamId: "demo", taskId: "t3", attemptId: ver.attemptId, status: "failed", output: "tests fail", findings: [{ id: "T-1", severity: "high", problem: "login test fails", requiredFix: "fix the selector" }] });
+await tick();
+state = await team();
+assert.equal(state.tasks[2].status, "failed");
+const repair = state.tasks.find((t) => t.kind === "repair");
+const rerun = state.tasks.find((t) => t.kind === "verification" && t.round === 2);
+assert.ok(repair, "repair task spawned");
+assert.ok(rerun, "verification re-run spawned");
+assert.ok(!repair.dependencies.includes("t3"), "repair never depends on the failed gate");
+assert.deepEqual(rerun.dependencies, [repair.id]);
+assert.ok(state.tasks[3].dependencies.includes(rerun.id), "review re-pointed to the re-run");
+assert.ok(!state.tasks[3].dependencies.includes("t3"));
+
+// 4. repair → re-run passes → review passes → captain integrates -----------------
+assert.equal(repair.status, "claimed", "repair dispatched immediately");
+await call("agent_teams_update_task", memberSession(repair.assignee), { teamId: "demo", taskId: repair.id, attemptId: repair.attemptId, status: "in_progress" });
+await call("agent_teams_update_task", memberSession(repair.assignee), { teamId: "demo", taskId: repair.id, attemptId: repair.attemptId, status: "completed", output: "fixed" });
+await tick();
+state = await team();
+const rerun2 = state.tasks.find((t) => t.id === rerun.id);
+assert.equal(rerun2.status, "claimed", "re-run dispatched after repair");
+await call("agent_teams_update_task", memberSession(rerun2.assignee), { teamId: "demo", taskId: rerun2.id, attemptId: rerun2.attemptId, status: "in_progress" });
+await call("agent_teams_update_task", memberSession(rerun2.assignee), { teamId: "demo", taskId: rerun2.id, attemptId: rerun2.attemptId, status: "completed", output: "green", verdict: "pass" });
+await tick();
+state = await team();
+const review = state.tasks.find((t) => t.kind === "review");
+assert.equal(review.status, "claimed", "review dispatched");
+await call("agent_teams_update_task", memberSession(review.assignee), { teamId: "demo", taskId: review.id, attemptId: review.attemptId, status: "in_progress" });
+await call("agent_teams_update_task", memberSession(review.assignee), { teamId: "demo", taskId: review.id, attemptId: review.attemptId, status: "completed", output: "approved", verdict: "pass" });
+await tick();
+state = await team();
+const integration = state.tasks.find((t) => t.kind === "integration");
+assert.equal(integration.status, "pending");
+assert.equal(integration.assignee, "captain");
+await call("agent_teams_claim_task", "cap", { teamId: "demo", taskId: integration.id });
+state = await team();
+const integrationAttempt = state.tasks.find((t) => t.id === integration.id).attemptId;
+await call("agent_teams_update_task", "cap", { teamId: "demo", taskId: integration.id, attemptId: integrationAttempt, status: "in_progress" });
+await call("agent_teams_update_task", "cap", { teamId: "demo", taskId: integration.id, attemptId: integrationAttempt, status: "completed", output: "shipped" });
+await tick();
+
+// 5. mailbox: member → captain report lands and is read ----------------------------
+await call("agent_teams_send_message", frontend, { teamId: "demo", to: "captain", content: "frontend reporting in" });
+const inbox = await readFile(join(ws, ".agent-teams", "demo", "inbox", "captain.jsonl"), "utf8");
+assert.match(inbox, /frontend reporting in/);
+assert.ok(prompts.some((p) => p.sessionID === "cap" && p.text?.includes("AgentTeams inbox delivery")), "captain woken with the mail");
+
+// 6. RPC surface used by the panel ------------------------------------------------
+// completed = requirements, implementation, repair, verification re-run, review, integration (t3 stays failed)
+const list = await rpcHandlers.list({}, rpcCtx());
+assert.equal(list.teams.length, 1);
+assert.equal(list.teams[0].done, 6);
+const st = await rpcHandlers.state({ teamId: "demo" }, rpcCtx());
+assert.equal(st.team.tasks.filter((t) => t.status === "completed").length, 6);
+assert.equal(st.team.tasks.filter((t) => t.status === "failed").length, 1);
+assert.ok(events.some(([name, data]) => name === "changed" && data.kind === "settled"), "settled event emitted");
+
+// 7. delete archives and frees the captain -----------------------------------------
+const del = await call("agent_teams_delete", "cap", {});
+assert.equal(del.archived, true);
+assert.equal((await rpcHandlers.list({}, rpcCtx())).teams.length, 0);
+const again = await call("agent_teams_create", "cap", { name: "demo2", description: "next", members: [{ name: "a" }] });
+assert.equal(again.phase, "staged");
+
+await cleanup();
+await rm(ws, { recursive: true, force: true });
+console.log("SMOKE OK — tools registered:", tools.size, "| prompts:", prompts.length, "| rpc events:", events.length);

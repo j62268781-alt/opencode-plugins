@@ -1,0 +1,36 @@
+{
+  "name": "opencode-agent-teams",
+  "version": "0.1.0",
+  "description": "AgentTeams for OpenCode Desktop: captain-led persistent member teams, dependency-aware task DAG, durable mailboxes, quality-gate repair loops and a live activity panel. Port of dsh-agent-teams.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/server/index.js",
+  "exports": {
+    ".": "./dist/server/index.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./rpc": "./dist/shared/rpc.js"
+  },
+  "files": ["dist", "agents", "README.md"],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:server": "tsc -p tsconfig.emit.json",
+    "build:gui": "vite build",
+    "build": "npm run build:server && npm run build:gui",
+    "test": "node test/smoke.mjs",
+    "verify": "npm run typecheck && npm run build && npm test"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.2.0",
+    "effect": ">=4.0.0",
+    "solid-js": ">=1.9.0"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "^2.4.5",
+    "effect": "^4.0.0",
+    "solid-js": "^1.9.9",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0",
+    "vite-plugin-solid": "^2.11.9",
+    "@types/node": "^24.10.0"
+  }
+}

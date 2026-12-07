@@ -1,0 +1,224 @@
+/** Member lifecycle on OpenCode sessions: spawn (persistent child session), wake (steer/queue), interrupt, retire. */
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { writeTeam } from "./state.js";
+import { sanitizeKey } from "./types.js";
+import { memberPersona, memberWelcome } from "../shared/protocol.js";
+import { SHIPPED_LEADER_AGENT, SHIPPED_MEMBER_AGENT } from "./config.js";
+export const MEMBER_AGENT_NAME = SHIPPED_MEMBER_AGENT;
+export const MEMBER_MARKER = "agent-teams";
+export async function sessionGet(rt, sessionID) {
+    try {
+        return (await rt.ctx.session.get({ sessionID }));
+    }
+    catch {
+        return undefined;
+    }
+}
+export async function isMemberSession(rt, sessionID) {
+    const cached = rt.markerCache.get(sessionID);
+    if (cached)
+        return cached;
+    if (cached === null)
+        return undefined;
+    const info = await sessionGet(rt, sessionID);
+    const marker = info?.metadata?.[MEMBER_MARKER];
+    const value = marker && typeof marker.teamId === "string" && typeof marker.member === "string" ? { teamId: marker.teamId, member: marker.member } : undefined;
+    rt.markerCache.set(sessionID, value ?? null);
+    return value ?? undefined;
+}
+/**
+ * Spawn one member as a persistent child session of the captain. The session
+ * binds the dedicated member agent when the host has it (system prompt lives in
+ * the agent file); otherwise the persona travels in the first prompt. The
+ * session metadata marker identifies the session as a member afterwards.
+ */
+export async function spawnMember(rt, workspace, team, member) {
+    const persona = memberPersona({
+        teamName: team.name,
+        teamId: team.id,
+        teamGoal: team.description ?? "(not provided)",
+        memberName: member.name,
+        role: member.role,
+        stateDir: rt.options.stateDir,
+        executionPrompt: member.executionPrompt ?? team.profile?.executionPrompt,
+    });
+    const welcome = memberWelcome(team.name, team.tasks.filter((t) => t.assignee === member.name && !["completed", "failed", "cancelled"].includes(t.status)).length, team.tasks.length);
+    let agentBound = await effectiveMemberAgent(rt);
+    const base = {
+        title: `${member.name} — ${team.name}`,
+        location: { directory: workspace.directory },
+        agent: agentBound,
+        metadata: { [MEMBER_MARKER]: { teamId: team.id, member: member.name } },
+    };
+    if (member.model) {
+        const [providerID, id] = member.model.split("/");
+        if (providerID && id)
+            base.model = { providerID, id };
+    }
+    if (rt.memberPermissions.length)
+        base.permissions = rt.memberPermissions;
+    if (team.captainSessionId)
+        base.parentID = team.captainSessionId;
+    let sessionID;
+    try {
+        const created = (await rt.ctx.session.create(base));
+        sessionID = created?.id;
+    }
+    catch (error) {
+        // Host rejected parentID (or the member agent): retry without the optional fields.
+        rt.log(`spawn retry without parentID/agent for ${member.name}: ${String(error)}`);
+        const retry = { ...base };
+        delete retry.parentID;
+        delete retry.agent;
+        agentBound = "";
+        try {
+            const created = (await rt.ctx.session.create(retry));
+            sessionID = created?.id;
+        }
+        catch (error2) {
+            member.spawnError = String(error2).slice(0, 500);
+            return;
+        }
+    }
+    if (!sessionID) {
+        member.spawnError = "host returned no session id";
+        return;
+    }
+    member.id = sessionID;
+    member.spawnError = undefined;
+    rt.markerCache.set(sessionID, { teamId: team.id, member: member.name });
+    // Dedicated agent carries the persona as its system prompt; otherwise inline it.
+    const text = agentBound === MEMBER_AGENT_NAME ? welcome : `${persona}\n\n---\n\n${welcome}`;
+    await rt.ctx.session.prompt({ sessionID, text }).catch((error) => {
+        rt.log(`welcome prompt failed for ${member.name}: ${String(error)}`);
+    });
+}
+/** Wake a member with a host-authored turn. `id` makes retries idempotent (must start with msg_). */
+export async function wakeMember(rt, member, text, mode, id) {
+    if (!member.id)
+        return false;
+    try {
+        await rt.ctx.session.prompt({ sessionID: member.id, text, delivery: mode, ...(id ? { id } : {}) });
+        return true;
+    }
+    catch (error) {
+        rt.log(`wake ${member.name} failed: ${String(error)}`);
+        return false;
+    }
+}
+export async function interruptMember(rt, member) {
+    if (!member.id)
+        return;
+    try {
+        await rt.ctx.session.interrupt({ sessionID: member.id, resume: false });
+    }
+    catch (error) {
+        rt.log(`interrupt ${member.name} failed: ${String(error)}`);
+    }
+}
+/** Retire: stop the run, keep the session on disk, mark removed. */
+export async function retireMember(rt, workspace, team, member) {
+    member.stopping = true;
+    await interruptMember(rt, member);
+    member.status = "removed";
+    member.stopping = false;
+    for (const task of team.tasks) {
+        if (task.assignee === member.name && !["completed", "failed", "cancelled"].includes(task.status)) {
+            task.assignee = undefined;
+            task.status = "pending";
+            task.attempt = (task.attempt ?? 0) + 1;
+            task.attemptId = undefined;
+            task.updatedAt = Date.now();
+        }
+    }
+    await writeTeam(workspace, team);
+}
+export function memberKey(name) {
+    return sanitizeKey(name);
+}
+/** Directory the host reads `agent/*.md` from (same resolution as the opencode config dir). */
+export function agentConfigDir() {
+    const base = process.env.OPENCODE_CONFIG_DIR?.trim() || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
+    return join(base, "agent");
+}
+async function hostHasAgent(rt, agentID) {
+    try {
+        await rt.ctx.agent.get({ agentID });
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * Decide which host agent member sessions bind to. Plugins cannot create agents
+ * at runtime, so — like oh-my-opencode-slim installs its agents into the user
+ * config — we ship `agents/agent-teams-member.md` and install it into the
+ * host's agent directory on first run (file-based: never touches opencode.json).
+ */
+export async function resolveMemberAgent(rt) {
+    const agent = await effectiveMemberAgent(rt);
+    if (agent === MEMBER_AGENT_NAME)
+        return { agent };
+    if (rt.options.memberAgent)
+        return { agent };
+    return {
+        agent,
+        hint: rt.options.installAgents
+            ? `installed ${join(agentConfigDir(), `${MEMBER_AGENT_NAME}.md`)}; the host lists it after a config reload/restart — until then members run on the default agent with the persona in their first prompt`
+            : `copy agents/${MEMBER_AGENT_NAME}.md into <opencode config>/agent/ (or set memberAgent) to bind members to the dedicated agent`,
+    };
+}
+let autoResolved;
+let installing;
+/** Agent a new member session binds to; resolves the shipped agent lazily and remembers success. */
+export function effectiveMemberAgent(rt) {
+    if (rt.options.memberAgent)
+        return Promise.resolve(rt.options.memberAgent);
+    if (autoResolved)
+        return Promise.resolve(autoResolved);
+    installing ??= (async () => {
+        if (await hostHasAgent(rt, MEMBER_AGENT_NAME))
+            return (autoResolved = MEMBER_AGENT_NAME);
+        if (rt.options.installAgents) {
+            await ensureShippedAgent(rt, MEMBER_AGENT_NAME);
+            // The host refreshes its agent list asynchronously after reload(): poll briefly.
+            for (let i = 0; i < 10; i++) {
+                if (await hostHasAgent(rt, MEMBER_AGENT_NAME))
+                    return (autoResolved = MEMBER_AGENT_NAME);
+                await new Promise((r) => setTimeout(r, 500));
+            }
+        }
+        return "build";
+    })().finally(() => {
+        installing = undefined;
+    });
+    return installing;
+}
+/** Install a shipped `agents/<id>.md` into the host agent directory (when absent) and reload the host agent list. */
+export async function ensureShippedAgent(rt, id) {
+    const file = join(agentConfigDir(), `${id}.md`);
+    try {
+        if (!existsSync(file)) {
+            await mkdir(dirname(file), { recursive: true });
+            const shipped = await readFile(new URL(`../../agents/${id}.md`, import.meta.url));
+            await writeFile(file, shipped);
+            rt.log(`installed agent file ${file}`);
+        }
+        await rt.ctx.agent.reload();
+    }
+    catch (error) {
+        rt.log(`agent install failed (${id}): ${String(error)}`);
+    }
+}
+/** Install the shipped leader agent when the configured leader is the shipped one. */
+export async function ensureLeaderAgent(rt) {
+    if (!rt.options.installAgents || rt.options.leaderAgent !== SHIPPED_LEADER_AGENT)
+        return;
+    if (await hostHasAgent(rt, SHIPPED_LEADER_AGENT))
+        return;
+    await ensureShippedAgent(rt, SHIPPED_LEADER_AGENT);
+}

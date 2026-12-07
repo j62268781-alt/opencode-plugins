@@ -1,0 +1,106 @@
+/*
+ * Theme bridge: the host app skins itself with `--v2-*` CSS variables (token
+ * names enumerated from the served web UI stylesheet). We define `--at-*`
+ * aliases once, scoped to our plugin DOM, and every component only consumes
+ * `--at-*` — so the panel/cards follow the user's light/dark theme exactly
+ * like native panels do.
+ */
+.at-root,
+.at-card {
+  /* surfaces & strokes */
+  --at-bg-card: var(--v2-background-bg-layer-01, rgba(127, 127, 127, 0.06));
+  --at-bg-row: var(--v2-background-bg-layer-02, rgba(127, 127, 127, 0.1));
+  --at-border: var(--v2-border-border-muted, rgba(127, 127, 127, 0.25));
+  --at-border-strong: var(--v2-border-border-base, rgba(127, 127, 127, 0.4));
+  /* text */
+  --at-text: var(--v2-text-text-base, #1f2937);
+  --at-text-muted: var(--v2-text-text-muted, #6b7280);
+  --at-text-faint: var(--v2-text-text-faint, #9ca3af);
+  --at-accent: var(--v2-text-text-accent, #3b82f6);
+  --at-accent-bg: var(--v2-background-bg-accent, rgba(59, 130, 246, 0.1));
+  /* task states (fg / tinted bg / border) */
+  --at-st-pending: var(--v2-text-text-faint, #8b8b8b);
+  --at-st-pending-bg: transparent;
+  --at-st-pending-border: var(--v2-border-border-muted, rgba(127, 127, 127, 0.25));
+  --at-st-claimed: var(--v2-state-fg-info, #3b82f6);
+  --at-st-claimed-bg: var(--v2-state-bg-info, rgba(59, 130, 246, 0.08));
+  --at-st-claimed-border: var(--v2-state-border-info, rgba(59, 130, 246, 0.4));
+  --at-st-in_progress: var(--v2-state-fg-warning, #f59e0b);
+  --at-st-in_progress-bg: var(--v2-state-bg-warning, rgba(245, 158, 11, 0.08));
+  --at-st-in_progress-border: var(--v2-state-border-warning, rgba(245, 158, 11, 0.4));
+  --at-st-completed: var(--v2-state-fg-success, #22c55e);
+  --at-st-completed-bg: var(--v2-state-bg-success, rgba(34, 197, 94, 0.08));
+  --at-st-completed-border: var(--v2-state-border-success, rgba(34, 197, 94, 0.4));
+  --at-st-failed: var(--v2-state-fg-danger, #ef4444);
+  --at-st-failed-bg: var(--v2-state-bg-danger, rgba(239, 68, 68, 0.08));
+  --at-st-failed-border: var(--v2-state-border-danger, rgba(239, 68, 68, 0.4));
+  --at-st-cancelled: var(--v2-text-text-muted, #6b7280);
+  --at-st-cancelled-bg: transparent;
+  --at-st-cancelled-border: var(--v2-border-border-muted, rgba(127, 127, 127, 0.25));
+}
+
+/* Panel shell */
+.at-root {
+  color: var(--at-text);
+}
+
+/* Buttons render like the app's neutral buttons */
+.at-btn {
+  background: var(--at-accent-bg);
+  color: var(--at-accent);
+  border: 1px solid var(--at-border-strong);
+  padding: 4px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.at-btn:hover {
+  background: var(--at-bg-row);
+}
+
+/* View switcher (segmented) */
+.at-tab {
+  background: transparent;
+  color: var(--at-text-muted);
+  border: none;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.at-tab[data-active="true"] {
+  color: var(--at-accent);
+  background: var(--at-accent-bg);
+  font-weight: 700;
+}
+
+/* Status pill */
+.at-pill {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+}
+
+/* Monospace task ids */
+.at-mono {
+  font-family: var(--v2-text-font-mono, ui-monospace, monospace);
+  opacity: 0.75;
+  font-size: 10px;
+}
+
+/* Progress bar track/fill */
+.at-track {
+  height: 6px;
+  border-radius: 4px;
+  background: var(--at-bg-row);
+  overflow: hidden;
+}
+
+.at-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--at-accent), var(--at-st-completed));
+  transition: width 0.3s;
+}
