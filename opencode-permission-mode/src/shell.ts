@@ -583,10 +583,16 @@ function addTarget(targets: string[], value: string | undefined): void {
   const cleaned = value.replace(/^["']/, "").replace(/["']$/, "")
   if (!cleaned || cleaned.startsWith("&") || cleaned.startsWith("-")) return
   if (cleaned.toLowerCase() === "$null" || cleaned === "NUL") return
+  // Writing a device sink changes no state, and `2>/dev/null` is too common to ask for.
+  // The match is exact, so `/dev/null/../etc/passwd` stays a real outside write.
+  if (DEVICE_SINK.test(cleaned)) return
   const resolved = cleaned.startsWith("(") ? subexpressionPath(cleaned) : cleaned
   if (!resolved) return
   targets.push(resolved)
 }
+
+/** Device nodes that discard output or forward it to an already-open stream. */
+const DEVICE_SINK = /^\/dev\/(?:null|zero|stdout|stderr|tty|fd\/\d+)$/i
 
 /**
  * `(Join-Path $PWD package.json)` names a real path once the location prefix is

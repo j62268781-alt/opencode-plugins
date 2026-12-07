@@ -8,7 +8,13 @@ import { destructiveGuard } from "../dist-test/destructive.js"
 
 const MODE_KEY = "capsule.permissionMode"
 const SESSION = "ses_test"
-const WORKSPACE = "D:/proj"
+const WIN32 = process.platform === "win32"
+/**
+ * Absolute fixtures for the host platform: `path.isAbsolute` is platform-specific,
+ * so a Windows drive letter is a relative path (inside the workspace) on POSIX.
+ */
+const WORKSPACE = WIN32 ? "D:/proj" : "/proj"
+const OUTSIDE = WIN32 ? "D:/outside" : "/outside"
 /** A command that runs a script, so it is the one shell case that reaches the reviewer. */
 const SCRIPT = "node app.js"
 
@@ -155,6 +161,16 @@ test("read-only tools and in-workspace edits are allowed without a model", async
   assert.equal(calls.decisions.length, 0)
 })
 
+test("the session record is the source of truth for the mode", async () => {
+  const { hook, sessions } = await setup("auto")
+  assert.equal((await outcome(hook, "shell", ["chmod 777 ."])).effect, "deny")
+  // Another plugin instance (a different location) switched the mode through the RPC capsule.
+  sessions.get(SESSION).metadata[MODE_KEY] = "full"
+  assert.equal((await outcome(hook, "shell", ["chmod 777 ."])).effect, "allow")
+  sessions.get(SESSION).metadata[MODE_KEY] = "auto"
+  assert.equal((await outcome(hook, "shell", ["chmod 777 ."])).effect, "deny")
+})
+
 test("every action except shell is allowed without a model", async () => {
   const { hook, calls } = await setup()
   for (const action of [
@@ -200,10 +216,10 @@ test("reads are open; protected writes go to the reviewer", async () => {
 test("a write outside the workspace asks", async () => {
   const { hook, calls } = await setup()
   assert.equal(await reviewed(hook, calls, "edit", ["../outside/a.ts"]), "ask")
-  assert.equal(await reviewed(hook, calls, "edit", ["D:/outside/a.ts"]), "ask")
+  assert.equal(await reviewed(hook, calls, "edit", [`${OUTSIDE}/a.ts`]), "ask")
   // Reads may leave the workspace.
-  assert.equal(await reviewed(hook, calls, "read", ["D:/outside/a.ts"]), "allow")
-  assert.equal(await reviewed(hook, calls, "external_directory", ["D:/outside/*"]), "allow")
+  assert.equal(await reviewed(hook, calls, "read", [`${OUTSIDE}/a.ts`]), "allow")
+  assert.equal(await reviewed(hook, calls, "external_directory", [`${OUTSIDE}/*`]), "allow")
 })
 
 test("read-only shell commands pass", async () => {
@@ -388,7 +404,7 @@ test("a shell write outside the workspace asks", async () => {
   const { hook, calls } = await setup()
   for (const command of [
     "cp a ../outside/b",
-    "echo x > D:/outside/x.txt",
+    `echo x > ${OUTSIDE}/x.txt`,
     "curl -o ../outside/x https://example.test/x",
   ]) {
     assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)
@@ -399,10 +415,26 @@ test("a shell write outside the workspace asks", async () => {
   assert.equal(calls.decisions.length, 0)
 })
 
+test("device sinks are not outside writes", async () => {
+  const { hook, calls } = await setup()
+  for (const command of [
+    "echo x > /dev/null",
+    "ls -la 2>/dev/null",
+    "cat a > /dev/fd/2",
+    "ls 2> /dev/stderr",
+    "echo x | tee /dev/null",
+  ]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "allow", command)
+  }
+  // Only the exact device path is skipped; a traversal through it is still a real write.
+  assert.equal(await reviewed(hook, calls, "shell", ["echo x > /dev/null/../etc/passwd"]), "ask")
+  assert.equal(calls.decisions.length, 0)
+})
+
 test("V1 write and bash action names follow the same rules", async () => {
   const { hook, calls } = await setup()
   assert.equal(await reviewed(hook, calls, "write", ["../outside/a.ts"]), "ask")
-  assert.equal(await reviewed(hook, calls, "patch", ["D:/outside/a.ts"]), "ask")
+  assert.equal(await reviewed(hook, calls, "patch", [`${OUTSIDE}/a.ts`]), "ask")
   assert.equal(await reviewed(hook, calls, "write", ["src/a.ts"]), "allow")
   assert.equal(await reviewed(hook, calls, "bash", ["rm -rf /"]), "deny")
   assert.equal(await reviewed(hook, calls, "bash", ["git push"]), "allow")

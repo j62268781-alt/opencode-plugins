@@ -117,13 +117,22 @@ export default Plugin.define({
       pendingAsk.delete(sessionID)
     }
 
-    /** Mode recorded on the session, or undefined while it carries none. */
+    /**
+     * Mode recorded on the session, or undefined while it carries none.
+     *
+     * The session record is the source of truth, never the in-memory cache: another
+     * plugin instance (a different location, or a reloaded plugin) may have switched
+     * this session's mode through the RPC capsule, and a stale cache would keep
+     * gating with the old mode until the server restarts.
+     */
     const storedMode = async (sessionID: string): Promise<PermissionMode | undefined> => {
-      const cached = modes.get(sessionID)
-      if (cached) return cached
       const session = await ctx.session.get({ sessionID }).catch(() => undefined)
-      const parsed = ModeSchema.safeParse(session?.metadata?.[META_KEY])
-      if (!parsed.success) return undefined
+      if (session === undefined) return modes.get(sessionID)
+      const parsed = ModeSchema.safeParse(session.metadata?.[META_KEY])
+      if (!parsed.success) {
+        modes.delete(sessionID)
+        return undefined
+      }
       modes.set(sessionID, parsed.data)
       return parsed.data
     }
