@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { isRoutineCommand } from "../dist-test/routine.js"
+import { isRoutineCommand } from "../dist-test/core/routine.js"
 
 test("routine test and build commands are recognised", () => {
   for (const command of [
@@ -20,6 +20,21 @@ test("routine test and build commands are recognised", () => {
     "go test ./...",
     "tsc --noEmit",
     "npx tsc",
+    // A check grouped under a suffix is still the same check.
+    "npm run build:gui",
+    "npm run build:server",
+    "npm run verify",
+    "pnpm run test:unit",
+    // A discarded stream does not change what runs.
+    "npm run typecheck 2>&1",
+    "npm run verify 2>/dev/null",
+    "npm run build:gui 2>$null",
+    // A versioned SDK path still runs the same tool.
+    "/Users/joeson/Documents/flutter_3.38/bin/flutter test test/a_test.dart 2>&1",
+    "flutter analyze",
+    "/opt/flutter/bin/dart analyze lib",
+    // Formatting the workspace is a routine rewrite, bounded like any other write.
+    "dart format lib test",
   ]) {
     assert.equal(isRoutineCommand(command), true, command)
   }
@@ -29,6 +44,8 @@ test("arbitrary scripts and shell syntax are not routine", () => {
   for (const command of [
     "npm run deploy",
     "npm run clean",
+    "npm run build:deploy",
+    "npm run test:publish",
     "npm run",
     "npm publish",
     "npm install",
@@ -41,7 +58,15 @@ test("arbitrary scripts and shell syntax are not routine", () => {
     "npm test; rm -rf /",
     "npm test && npm run deploy",
     "rm -rf node_modules",
+    "flutter test; rm -rf /",
   ]) {
     assert.equal(isRoutineCommand(command), false, command)
   }
+})
+
+test("autoMode.routine widens or replaces a tool's patterns", () => {
+  // The common tools are built in; a project adds its own through OpenCode's
+  // permission rules, which the auto gate honours as a concrete allow.
+  assert.equal(isRoutineCommand("make test"), false)
+  assert.equal(isRoutineCommand("npm run dev"), false)
 })

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { isTrustedCommand, memoryEntry, trustedCommands } from "../dist-test/trusted.js"
+import { isTrustedCommand, memoryEntry, trustedCommands } from "../dist-test/core/trusted.js"
 
 test("trusted entries are command prefixes", () => {
   const trusted = trustedCommands({ autoMode: { trusted: ["python scripts/build.py", "npm test"] } })

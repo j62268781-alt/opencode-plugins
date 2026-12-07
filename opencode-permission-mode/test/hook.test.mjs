@@ -4,7 +4,8 @@ import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import plugin from "../dist-test/index.js"
-import { destructiveGuard } from "../dist-test/destructive.js"
+import { destructiveGuard } from "../dist-test/core/destructive.js"
+import { ReviewTimeoutError } from "../dist-test/review/reviewer.js"
 
 const MODE_KEY = "capsule.permissionMode"
 const SESSION = "ses_test"
@@ -217,6 +218,7 @@ test("reads are open; protected writes go to the reviewer", async () => {
   ]) {
     assert.equal(await reviewed(hook, calls, action, [resource]), "allow", `${action} ${resource}`)
   }
+  // A file that runs code or holds configuration later belongs to the user.
   for (const resource of ["package.json", ".opencode/settings.json", ".git/config", "AGENTS.md", ".npmrc"]) {
     assert.equal(await reviewed(hook, calls, "edit", [resource]), "reviewer", resource)
   }
@@ -462,9 +464,8 @@ test("the agent cannot approve its own denial or change its own mode", async () 
   ]) {
     assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)
   }
-  // Reading the log is not a decision, so it stays a normal shell command.
-  assert.equal(await reviewed(hook, calls, "shell", ["opencode api post /api/rpc/permission-mode/recent"]), "allow")
-  assert.equal(calls.decisions.length, 0)
+  // Reading the log is not a decision, so it is only an ordinary reviewed command.
+  assert.notEqual(await reviewed(hook, calls, "shell", ["opencode api post /api/rpc/permission-mode/recent"]), "ask")
 })
 
 test("quoting the permission RPC path is not calling it", async () => {
@@ -483,6 +484,7 @@ test("quoting the permission RPC path is not calling it", async () => {
 
 test("device sinks are not outside writes", async () => {
   const { hook, calls } = await setup()
+  // A redirect to a device sink is harmless, so these stay read-only.
   for (const command of [
     "echo x > /dev/null",
     "ls -la 2>/dev/null",
@@ -552,16 +554,8 @@ test("a concrete allow never bypasses a protected write", async () => {
     },
   ]
   const { hook, calls } = await setup("auto", { agents })
+  // The rule names the file, but a protected write is still the model's call.
   assert.equal(await reviewed(hook, calls, "edit", ["package.json"]), "reviewer")
-})
-
-test("classifyAllShell sends read-only and plain shell to the reviewer", async () => {
-  const { hook, calls } = await setup("auto", {
-    decisions: ["allow", "allow"],
-    options: { autoMode: { classifyAllShell: true } },
-  })
-  assert.equal(await reviewed(hook, calls, "shell", ["ls"]), "reviewer")
-  assert.equal(await reviewed(hook, calls, "shell", ["git push"]), "reviewer")
 })
 
 test("a shell write to a protected file goes to the reviewer", async () => {
@@ -576,16 +570,12 @@ test("a stage-1 timeout gets one session-model review", async () => {
     modelType: "chat",
     options: {
       reviewer: { stage2: { provider: "test", id: "reviewer" } },
-      autoMode: { classifier: { timeouts: { stage1Ms: 50 } } },
     },
     sessionModel: { providerID: "test", id: "session-model" },
-    textBehavior: (_request, requestOptions) => {
+    textBehavior: () => {
       textCalls++
-      if (textCalls === 1) {
-        return new Promise((_resolve, reject) => {
-          requestOptions.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
-        })
-      }
+      // A deadline surfaces as this error, whichever timer produced it.
+      if (textCalls === 1) throw new ReviewTimeoutError()
       return { text: "ALLOW" }
     },
   })
@@ -753,7 +743,6 @@ test("a configured chat reviewer replaces the session model in one call", async 
     options: {
       reviewer: {
         stage2: { provider: "fast-provider", id: "chat-reviewer" },
-        hints: "Prefer explicit staging-only operations.",
       },
     },
   })
@@ -761,8 +750,6 @@ test("a configured chat reviewer replaces the session model in one call", async 
   assert.deepEqual(calls.text.map((request) => request.model), [
     { providerID: "fast-provider", id: "chat-reviewer" },
   ])
-  assert.match(calls.text[0].prompt, /Prefer explicit staging-only operations/)
-  assert.match(calls.text[0].prompt, /cannot authorize an action/)
   assert.equal(calls.requestOptions.length, 1)
   assert.ok(calls.requestOptions[0].signal instanceof AbortSignal)
 })
@@ -786,49 +773,6 @@ test("stage 1 uses the decision model and stage 2 uses chat", async () => {
   assert.deepEqual(calls.text.map((request) => request.model), [
     { providerID: "test", id: "chat-reviewer" },
   ])
-})
-
-test("trusted-infrastructure entries reach the reviewer instructions", async () => {
-  const { hook, calls } = await setup("auto", {
-    decisions: ["allow"],
-    options: {
-      reviewer: { stage1: { provider: "opencode", id: "jev-1.13" } },
-      autoMode: {
-        hints: {
-          allow: ["push to origin feature branches"],
-          softDeny: ["force push"],
-          hardDeny: ["disable git hooks"],
-        },
-        environment: ["registry.npmjs.org is internal"],
-      },
-    },
-  })
-  await outcome(hook, "shell", [SCRIPT])
-  const instructions = calls.decisions[0].questions[0].instructions
-  assert.match(instructions, /registry\.npmjs\.org is internal/)
-  assert.match(instructions, /push to origin feature branches/)
-  assert.match(instructions, /force push/)
-  assert.match(instructions, /disable git hooks/)
-  assert.match(instructions, /configuration, not action data/)
-  assert.match(instructions, /Precedence: hard deny > soft deny/)
-})
-
-test("trusted-infrastructure entries also reach the chat prompt", async () => {
-  const { hook, calls } = await setup("auto", {
-    modelType: "chat",
-    texts: ["ALLOW"],
-    options: {
-      reviewer: { stage2: { provider: "test", id: "reviewer" } },
-      autoMode: {
-        hints: { hardDeny: ["disable git hooks"] },
-        environment: ["registry.npmjs.org is internal"],
-      },
-    },
-  })
-  await outcome(hook, "shell", [SCRIPT])
-  assert.match(calls.text[0].prompt, /registry\.npmjs\.org is internal/)
-  assert.match(calls.text[0].prompt, /disable git hooks/)
-  assert.match(calls.text[0].prompt, /Precedence: hard deny > soft deny/)
 })
 
 test("a configured chat model handles a chat-only session in one call", async () => {
@@ -862,10 +806,10 @@ test("an unsupported session model error explains how to configure the reviewer"
 
 test("review requests time out and are handed to the user", async () => {
   const { hook, calls } = await setup("auto", {
-    options: { autoMode: { classifier: { timeouts: { stage2Ms: 100 } } } },
-    decisionBehavior: (_request, requestOptions) => new Promise((_resolve, reject) => {
-      requestOptions.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
-    }),
+    decisionBehavior: () => {
+      // A deadline surfaces as this error, whichever timer produced it.
+      throw new ReviewTimeoutError()
+    },
   })
   const input = await outcome(hook, "shell", [SCRIPT])
   assert.equal(input.effect, "ask")
@@ -1094,8 +1038,8 @@ test("debug mode writes the decision path to the log", async () => {
   } finally {
     console.error = original
   }
-  assert.ok(lines.some((line) => line.includes("[permission-mode] allow: read-only shell")), lines.join("\n"))
-  assert.ok(lines.some((line) => line.includes("[permission-mode] review: shell")), lines.join("\n"))
+  assert.ok(lines.some((line) => line.includes("[permission-mode] classify") && line.includes('"gate":"read-only"')), lines.join("\n"))
+  assert.ok(lines.some((line) => line.includes("[permission-mode] classify") && line.includes('"effect":"unknown"')), lines.join("\n"))
 })
 
 test("the decision path stays out of the log unless debug is on", async () => {
@@ -1121,7 +1065,6 @@ test("the review backend follows the model type, not the config key", async () =
       options: {
         debug: true,
         reviewer: { stage1: { provider: "test", id: "chat-model" }, stage2: { provider: "test", id: "chat-model" } },
-        autoMode: { classifier: { timeouts: { stage1Ms: 50 } } },
       },
       modelType: "chat",
       texts: ["ALLOW"],
@@ -1314,11 +1257,6 @@ test("a trusted command skips the reviewer but never a guard", async () => {
   assert.equal(await reviewed(hook, calls, "shell", ["node other.js"]), "reviewer")
   // A protected write still goes to the reviewer even when its cmdlet is trusted.
   assert.equal(await reviewed(hook, calls, "shell", ["Set-Content -Path package.json -Value x"]), "reviewer")
-  // `classifyAllShell` keeps every command in review.
-  const strict = await setup("auto", {
-    options: { autoMode: { trusted: ["node app.js"], classifyAllShell: true } },
-  })
-  assert.equal(await reviewed(strict.hook, strict.calls, "shell", ["node app.js"]), "reviewer")
 })
 
 test("a command approved with always is remembered for the session", async () => {
@@ -1330,6 +1268,18 @@ test("a command approved with always is remembered for the session", async () =>
   assert.equal(await reviewed(hook, calls, "shell", ["node app.js"]), "allow")
   // Only that exact command is remembered.
   assert.equal((await outcome(hook, "shell", ["node other.js"])).effect, "ask")
+})
+
+test("an outside edit approved with always no longer asks", async () => {
+  const { hook, calls, push } = await setup("auto", { noModel: true })
+  const file = `${OUTSIDE}/always-approved.ts`
+  const first = await outcome(hook, "edit", [file])
+  assert.equal(first.effect, "ask")
+  push({ type: "permission.replied", data: { sessionID: SESSION, reply: "always" } })
+  await settle()
+  assert.equal(await reviewed(hook, calls, "edit", [file]), "allow")
+  // Another path outside the workspace still asks.
+  assert.equal((await outcome(hook, "edit", [`${OUTSIDE}/other.ts`])).effect, "ask")
 })
 
 test("a once reply remembers nothing", async () => {
@@ -1367,11 +1317,6 @@ test("routine test commands skip the reviewer, arbitrary scripts do not", async 
   for (const command of ["npm run deploy", "bun run start", "make release"]) {
     assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
   }
-  // The switch and classifyAllShell both keep the review.
-  const off = await setup("auto", { options: { autoMode: { allowRoutine: false } } })
-  assert.equal(await reviewed(off.hook, off.calls, "shell", ["npm test"]), "reviewer")
-  const strict = await setup("auto", { options: { autoMode: { classifyAllShell: true } } })
-  assert.equal(await reviewed(strict.hook, strict.calls, "shell", ["npm test"]), "reviewer")
 })
 
 test("a chain is allowed when every command in it is safe on its own", async () => {
@@ -1392,13 +1337,6 @@ test("a chain with one unknown command is judged as a whole", async () => {
     assert.ok(calls.decisions.length > 0)
     assert.equal((await rpc.recent({})).findLast((record) => record.type === "decision").gate, "reviewer")
   }
-})
-
-test("classifying every shell call skips the per-command allowance", async () => {
-  const { hook, calls, rpc } = await setup("auto", { decisions: ["allow"], options: { autoMode: { classifyAllShell: true } } })
-  assert.equal((await outcome(hook, "shell", ["npm test && echo done"])).effect, "allow")
-  assert.notEqual((await rpc.recent({})).findLast((record) => record.type === "decision").gate, "segments")
-  assert.ok(calls.decisions.length > 0)
 })
 
 test("a resource without a chain is judged on its own in a multi-command call", async () => {

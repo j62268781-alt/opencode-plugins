@@ -29,6 +29,7 @@ export type DecisionGate =
   | "trusted"
   | "plain-shell"
   | "outside-write"
+  | "protected-write"
   | "destructive"
   | "reviewer"
   | "fallback"
@@ -76,7 +77,7 @@ export interface ReplyEntry {
 
 export type LogRecord = DecisionEntry | ReplyEntry
 
-const DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+const DEFAULT_MAX_BYTES = 4 * 1024 * 1024
 const DEFAULT_RING = 200
 const MAX_COMMAND_LENGTH = 2_000
 
@@ -244,14 +245,24 @@ export class DecisionLog {
     return this.settings.path
   }
 
-  /** Whether a decision with this outcome belongs in the file. */
-  keeps(outcome: DecisionOutcome): boolean {
-    return this.settings.includeAllowed || outcome !== "allow"
+  /**
+   * Whether a decision belongs in the file.
+   *
+   * A denial, a hand-over and a user reply are always written. An allow is written
+   * only when a reviewer produced it — that is the call that cost a model request,
+   * and the one the user reads the log to count. A deterministic allow (a read, a
+   * routine check, a rule) is already re-derivable from the code, so writing it
+   * would only bloat the file. `includeAllowed` turns the full trace back on.
+   */
+  keeps(entry: DecisionEntry): boolean {
+    if (this.settings.includeAllowed) return true
+    if (entry.outcome !== "allow") return true
+    return entry.source === "reviewer"
   }
 
   record(entry: DecisionEntry): void {
     this.push(entry)
-    if (!this.settings.enabled || !this.keeps(entry.outcome)) return
+    if (!this.settings.enabled || !this.keeps(entry)) return
     this.append(entry)
   }
 

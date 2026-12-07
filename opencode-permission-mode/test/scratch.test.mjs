@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
-import { scratchRoots, underScratch } from "../dist-test/paths.js"
+import { scratchRoots, underScratch } from "../dist-test/core/paths.js"
 
 const TMP = process.env.TMPDIR || process.env.TMP || "/tmp"
 

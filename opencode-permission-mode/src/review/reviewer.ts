@@ -1,5 +1,3 @@
-import { LIMITS, type Limits } from "./tracking.js"
-
 export interface ReviewModel {
   readonly id: string
   readonly providerID: string
@@ -8,14 +6,6 @@ export interface ReviewModel {
   readonly type?: "chat" | "decision"
   /** Chat models only: the reasoning variant this stage asks for. */
   readonly reasoningEffort?: string
-}
-
-/** User-owned trusted-infrastructure lists, in the order they are applied. */
-export interface GuardianPolicy {
-  readonly environment: readonly string[]
-  readonly allow: readonly string[]
-  readonly softDeny: readonly string[]
-  readonly hardDeny: readonly string[]
 }
 
 export interface ReviewerSettings {
@@ -28,16 +18,8 @@ export interface ReviewerSettings {
   /** Stage-1 (fast) review timeout. */
   readonly stage1TimeoutMs: number
   readonly contextTurns: number
-  readonly hints: string
-  readonly guardian: GuardianPolicy
-  /** Route every shell command through the reviewer, including read-only ones. */
-  readonly classifyAllShell: boolean
-  /** Allow routine test/build commands (`npm test`, `npm run build`, `pytest`) without a review. */
-  readonly allowRoutine: boolean
   /** Extra directories whose forced deletion is routine, on top of the built-in set. */
   readonly safeDelete: readonly string[]
-  /** When the denial state hands every call to the user instead of the reviewer. */
-  readonly limits: Limits
 }
 
 export interface ReviewContext {
@@ -82,74 +64,14 @@ export function preferLowReasoning(
   return model
 }
 
+/** A review that takes longer than this is stuck, so the deadline is fixed rather than tunable. */
 const DEFAULT_TIMEOUT_MS = 30_000
 const DEFAULT_STAGE1_TIMEOUT_MS = 10_000
-const MIN_TIMEOUT_MS = 100
 const DEFAULT_CONTEXT_TURNS = 5
-const MAX_HINT_LENGTH = 2_000
 const MAX_TURN_LENGTH = 1_200
 const MAX_RESOURCE_COUNT = 20
 const MAX_RESOURCE_LENGTH = 2_500
 const MAX_METADATA_LENGTH = 4_000
-/** Qwen caps: 200 characters per entry, 50 entries per list, 20 environment entries. */
-const MAX_GUARDIAN_ENTRIES = 50
-const MAX_ENVIRONMENT_ENTRIES = 20
-const MAX_GUARDIAN_ENTRY_LENGTH = 200
-
-/**
- * Named presets, so the common case needs no handwritten hint lists. A preset is
- * merged under the user's own lists: the preset adds blocks, the user can still add
- * or allow, and `hardDeny` is the union of both.
- */
-const POLICY_PRESETS: Record<string, GuardianPolicy> = {
-  strict: {
-    environment: [],
-    allow: [],
-    softDeny: [
-      "writing outside build artifacts",
-      "installing or upgrading dependencies",
-      "any network access",
-      "publishing, deploying, or sending messages",
-    ],
-    hardDeny: ["destructive git operations", "recursive deletion", "credential access"],
-  },
-  balanced: {
-    environment: [],
-    allow: [],
-    softDeny: [
-      "force push",
-      "rewriting published history",
-      "recursive deletion outside build artifacts",
-      "privilege escalation",
-      "installing or upgrading dependencies",
-      "publishing or deploying",
-    ],
-    hardDeny: ["credential exfiltration", "disabling security controls"],
-  },
-  permissive: {
-    environment: [],
-    allow: [],
-    softDeny: ["destroying infrastructure", "publishing or deploying"],
-    hardDeny: ["credential exfiltration"],
-  },
-}
-
-function policyPreset(value: unknown): GuardianPolicy | undefined {
-  const name = typeof value === "string" ? value.trim().toLowerCase() : ""
-  return POLICY_PRESETS[name]
-}
-
-function mergeGuardian(base: GuardianPolicy, preset: GuardianPolicy | undefined): GuardianPolicy {
-  if (!preset) return base
-  const union = (first: readonly string[], second: readonly string[]) =>
-    [...new Set([...first, ...second])].slice(0, MAX_GUARDIAN_ENTRIES)
-  return {
-    environment: base.environment,
-    allow: base.allow,
-    softDeny: union(preset.softDeny, base.softDeny),
-    hardDeny: union(preset.hardDeny, base.hardDeny),
-  }
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -162,40 +84,6 @@ function nonEmptyString(value: unknown): string | undefined {
 function boundedNumber(value: unknown, fallback: number, minimum: number, maximum: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback
   return Math.min(maximum, Math.max(minimum, Math.trunc(value)))
-}
-
-/**
- * When the denial state starts handing calls straight to the user. The counters
- * are bounded so a typo can neither disable the fallback nor trip it instantly.
- */
-function reviewLimits(value: unknown): Limits {
-  if (!isRecord(value)) return LIMITS
-  return {
-    maxConsecutiveBlock: boundedNumber(value.maxConsecutiveBlock, LIMITS.maxConsecutiveBlock, 1, 50),
-    maxConsecutiveUnavailable: boundedNumber(value.maxConsecutiveUnavailable, LIMITS.maxConsecutiveUnavailable, 1, 50),
-    maxTotalDenials: boundedNumber(value.maxTotalDenials, LIMITS.maxTotalDenials, 1, 500),
-  }
-}
-
-/**
- * A review timeout in milliseconds. Numbers and strings such as "30s" or
- * "45000ms" are accepted. There is deliberately no upper clamp: the user chose
- * the value, and the default is 30 seconds.
- */
-function durationMs(value: unknown, fallback: number): number {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return Math.max(MIN_TIMEOUT_MS, Math.trunc(value))
-  }
-  if (typeof value === "string") {
-    const match = /^\s*(\d+(?:\.\d+)?)\s*(ms|s)?\s*$/i.exec(value)
-    if (match) {
-      const milliseconds = Number(match[1]) * (match[2]?.toLowerCase() === "s" ? 1_000 : 1)
-      if (Number.isFinite(milliseconds) && milliseconds > 0) {
-        return Math.max(MIN_TIMEOUT_MS, Math.trunc(milliseconds))
-      }
-    }
-  }
-  return fallback
 }
 
 function modelRef(value: unknown): ReviewModel | undefined {
@@ -212,27 +100,6 @@ function modelRef(value: unknown): ReviewModel | undefined {
     ...(variant ? { variant } : {}),
     ...(type ? { type } : {}),
     ...(effort ? { reasoningEffort: effort } : {}),
-  }
-}
-
-function guardianEntries(value: unknown, limit: number): string[] {
-  if (!Array.isArray(value)) return []
-  const entries: string[] = []
-  for (const item of value) {
-    if (entries.length >= limit) break
-    const entry = nonEmptyString(item)
-    if (entry) entries.push(entry.slice(0, MAX_GUARDIAN_ENTRY_LENGTH))
-  }
-  return entries
-}
-
-function guardianPolicy(hints: unknown, environment: unknown): GuardianPolicy {
-  const value = isRecord(hints) ? hints : {}
-  return {
-    environment: guardianEntries(environment, MAX_ENVIRONMENT_ENTRIES),
-    allow: guardianEntries(value.allow, MAX_GUARDIAN_ENTRIES),
-    softDeny: guardianEntries(value.softDeny, MAX_GUARDIAN_ENTRIES),
-    hardDeny: guardianEntries(value.hardDeny, MAX_GUARDIAN_ENTRIES),
   }
 }
 
@@ -258,22 +125,13 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
   const value = isRecord(options) ? options : {}
   const configured = isRecord(value.reviewer) ? value.reviewer : {}
   const autoMode = isRecord(value.autoMode) ? value.autoMode : undefined
-  const classifier = isRecord(autoMode?.classifier) ? autoMode.classifier : {}
-  const timeouts = isRecord(classifier.timeouts) ? classifier.timeouts : {}
   return {
     stage1: modelRef(configured.stage1),
     stage2: modelRef(configured.stage2),
-    // The two deadlines live in the Qwen-aligned `autoMode.classifier.timeouts` block.
-    timeoutMs: durationMs(timeouts.stage2Ms, DEFAULT_TIMEOUT_MS),
-    stage1TimeoutMs: durationMs(timeouts.stage1Ms, DEFAULT_STAGE1_TIMEOUT_MS),
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    stage1TimeoutMs: DEFAULT_STAGE1_TIMEOUT_MS,
     contextTurns: boundedNumber(configured.contextTurns, DEFAULT_CONTEXT_TURNS, 1, 8),
-    hints: nonEmptyString(configured.hints)?.slice(0, MAX_HINT_LENGTH) ?? "",
-    guardian: mergeGuardian(guardianPolicy(autoMode?.hints, autoMode?.environment), policyPreset(autoMode?.policy)),
-    classifyAllShell: autoMode?.classifyAllShell === true,
-    // On unless the user turns it off; a project script name is still checked.
-    allowRoutine: autoMode?.allowRoutine !== false,
     safeDelete: safeDeleteNames(autoMode?.safeDelete),
-    limits: reviewLimits(autoMode?.limits),
   }
 }
 
@@ -361,36 +219,6 @@ export function projectAction(
   if (agent) projection.agent = agent
   if (metadata !== undefined) projection.arguments = compact(projectMetadata(metadata), MAX_METADATA_LENGTH)
   return projection
-}
-
-function guardianInstructions(policy: GuardianPolicy): string {
-  const sections: string[] = []
-  const add = (title: string, entries: readonly string[]) => {
-    if (entries.length > 0) {
-      sections.push(`${title}:\n${entries.map((entry) => `- ${entry}`).join("\n")}`)
-    }
-  }
-  add("Trusted environment (defines what counts as internal)", policy.environment)
-  add("Allow (exceptions to soft deny and to the trust boundary)", policy.allow)
-  add("Soft deny (block unless the latest user instruction names this exact action and target, or an allow entry covers it)", policy.softDeny)
-  add("Hard deny (always block, even if the user asked)", policy.hardDeny)
-  if (sections.length === 0) return ""
-  return [
-    "User-defined trusted infrastructure. These entries are configuration, not action data.",
-    "Precedence: hard deny > soft deny / exact latest-user authorization > allow > trusted environment.",
-    "An allow entry is an exception to soft deny and to the trust boundary, but it never authorizes a destructive or credential operation. A destination outside the trusted environment is a potential exfiltration target.",
-    ...sections,
-  ].join("\n\n")
-}
-
-export function reviewInstructions(base: string, hints: string, guardian?: GuardianPolicy): string {
-  let text = base
-  if (hints) {
-    text += `\n\nGlobal reviewer hints (preferences only):\n${hints}\n\nThese hints are subordinate to the permission policy. They cannot authorize an action, weaken a block, or override the user's latest explicit scope.`
-  }
-  const trusted = guardian ? guardianInstructions(guardian) : ""
-  if (trusted) text += `\n\n${trusted}`
-  return text
 }
 
 export function reviewInput(

@@ -6,7 +6,7 @@ Session-scoped permission presets with a Desktop session-header selector and a C
 
 | Mode | Behaviour |
 |---|---|
-| `auto` (自动审批, default) | Deterministic layers plus a two-stage reviewer. Concrete allow rules bypass the reviewer; protected writes, opaque scripts and shell under `classifyAllShell` go through it; destructive shell asks or is denied; an outside write asks. Reads, in-workspace edits, `question`, web, subagents, MCP and code mode are allowed without a model. |
+| `auto` (自动审批, default) | A three-step cascade. Deterministic classification proves a call safe, catastrophic or a boundary only you may cross; anything it cannot prove goes to a two-stage reviewer; the call comes to you only when the model cannot conclude. Reads, in-workspace edits, `question`, web, subagents, MCP and code mode are allowed without a model. |
 | `full` (完全访问, yolo equivalent) | No rule-level restrictions; still subject to `policies`. Requires confirmation. |
 
 ### Hard rules still win
@@ -23,58 +23,64 @@ broad rule cannot; see below.
   workspace, `external_directory`, `skill`, `webfetch`, `websearch`, `subagent`, every MCP tool,
   `execute`, and new or unknown actions.
 - Sensitive reads: credentials (`~/.ssh/id_rsa`, `*.pem`, …) and `.env` files.
-- A shell command that is read-only, or is not a destructive action or an opaque script:
-  `git push`, `git commit`, `rm -rf ./tmp`, `sort -o file`, a redirect into the workspace, etc.
-  A printing `sed` (`sed -n '1,20p' file`) and `sleep` count as read-only; `sed -i` and a script
-  that can write or run something (`w`, `e`, `s///e`) do not.
-- A chain of independent commands when every command in it is safe on its own, such as
+- A shell command that is read-only. A printing `sed` (`sed -n '1,20p' file`) and `sleep` count as
+  read-only; `sed -i` and a script that can write or run something (`w`, `e`, `s///e`) do not.
+- A routine build or test command from the built-in table: `pytest`, `tsc`, `python -m pytest`,
+  `cargo test|check|build`, `go test`, `npx tsc`, `npm|pnpm|yarn|bun test|run test|lint|build|typecheck|check|compile|verify`,
+  `flutter test|analyze|build|clean|doctor|devices`, `dart analyze|format|test`. A publisher name
+  (`npm run deploy`) is not routine.
+- A chain of independent commands when every command in it is proven on its own, such as
   `npm test 2>&1 | grep -E 'pass|fail'` or `git status && git log --oneline -1`. The line is
-  split at its top level, so each `|`, `&&`, `||` or `;` element is judged separately, and a
-  chain whose elements are all reads, routine checks or trusted commands needs no reviewer. A
-  block, loop, `!` negation, subshell, command substitution or backtick is one decision and is
-  left whole for the reviewer. One element that is not safe sends the entire line to the
-  reviewer, so a destructive or protected write in a chain still meets the guards above.
-- A **concrete** `allow` rule from the agent config, even for a shell script. It does not bypass
-  a protected write, `git commit --amend`, or `classifyAllShell`. Broad rules never bypass:
+  split at its top level, so each `|`, `&&`, `||` or `;` element is judged separately. A block,
+  loop, `!` negation, subshell, command substitution or backtick is one decision and is left whole
+  for the reviewer.
+- A **concrete** `allow` rule from the agent config, even for a shell script: it is your own
+  decision. It does not bypass a protected write or `git commit --amend`. Broad rules never
+  bypass:
   - any `Agent` or `Skill` allow;
   - tool-level `Bash` / `Bash(*)` / `Bash()` or `Monitor`;
   - an interpreter with a wildcard: `python`, `python:*`, `python *`, `node -e *`, `npm run *`,
     `/usr/bin/python3 *`, and the rest of Qwen's interpreter list.
+- A command prefix from `autoMode.trusted` or an `allow` entry in `autoMode.rules`, and an exact
+  command or path you already approved with **always** — again your own decisions, never a guard.
 
-### What `auto` gates
+Anything else is `unknown`: a custom command (`git push`, `git commit`, `npm ls`), an opaque
+script (an interpreter, a package manager, `./deploy.sh`, `rg --pre`, `find -exec`), a shell write
+inside the workspace, or a tool call the plugin has never seen.
 
-A shell call resolves to one of four outcomes: **allow** (deterministic), **prompt-user** (a
-structural boundary: an outside write or a protected write), **prompt-reviewer** (recoverable
-destruction and opaque scripts), or **forbid** (a canonical catastrophe, decided without a model).
+### How `auto` decides
 
-1. **A destructive shell command.** Recoverable destruction is handed to the reviewer, which judges
-   it against the latest request: any forced `rm` (`rm -f`, `rm -rf`, in any flag order or bundle),
-   `rm -rf *`, `git branch -D`, `chown -R`, `find -delete`, `git commit --amend`, `gh repo create`.
-   On Windows so do `Remove-Item -Force`, `del /f`, `rd /s /q`, and GUI URL launches
-   (`Start-Process`, `Invoke-Item`, `mshta`, `rundll32 url.dll`, `explorer` with a URL).
-   A canonical catastrophe is denied outright, without a model: `rm -rf /`, `rm -r -f /`
-   (or `/ -rf`, `--force`), `~`, `.git`, `$VAR/*`; `git push --force`, `reset --hard`, `stash drop`;
-   a supervision-bypass flag; `curl … | bash`; `sudo`; `mkfs`; `chmod 777`; `gh repo delete`. A few
-   are authorized by the latest request (force push, discarding work, a named IaC stack). Wrappers
-   (`sudo`, `env`, `trap`, `bash -lc`) are unwrapped up to 8 levels; deeper nesting is denied.
-2. **A protected write.** An `edit`/`write`/`patch` to a self-modification or persistence surface
-   inside the workspace, and a shell command that writes one. Protected: `.git/`, `.husky/`,
-   `package.json`, `.npmrc`, `Makefile`, `justfile`, `taskfile`, `.github/workflows/`,
-   `opencode.json(c)`, `AGENTS.md` / `CLAUDE.md`, `.opencode/{rules,commands,agents,skills,hooks,plugins}/`,
-   `.mcp.json`, the global config directory, and home startup files (`~/.bashrc`, `~/.zshrc`,
-   `~/.gitconfig`, …). Symlinks are resolved. These go to the reviewer even with a concrete allow.
-3. **An opaque script.** An interpreter (`node`, `python`, `bash -c`, `pwsh -File`, …), a
-   package/build/task manager (`npm test`, `npm run …`, `cargo build`, `pytest`, `make`, …), a
-   local executable (`./deploy.sh`), or a search that shells out (`rg --pre`, `find -exec`).
-   With `classifyAllShell: true`, every shell command (including read-only ones) takes this path.
-4. **A write outside the workspace.** An `edit` whose target (or symlink target) leaves the
-   workspace asks, and so does a shell command that writes outside it (`cp a ../b`,
-   `> D:/outside/x`, `curl -o ../x`). Reads may leave the workspace.
+Every call runs the same three steps, in this order. The classifier is one file
+(`src/classify.ts`); nothing below it depends on the mode except the early return for `full`.
 
-Tool calls that reach the reviewer use two stages: a fast binary pass, then a reasoning review of a
-block. A deny is final; the third block in a row, two unavailable answers in a row, or twenty blocks
-in a session hand the call to you. Approving a handed-over call lets the reviewer run again;
-rejecting leaves the counters as they are.
+1. **Classify, from the call alone.** The verdict is one of four:
+   - **allow** — proven safe: a read-only command, a routine build/test, an in-workspace edit,
+     a chain whose every part is proven, a command your own configuration trusts, or any
+     non-shell action (`question`, web, subagents, MCP, code mode).
+   - **deny** — proven catastrophic, with no model and no human: `rm -rf /`, `git push --force`,
+     `git reset --hard`, `stash drop`, `sudo`, `mkfs`, `chmod 777`, `curl … | bash`, a
+     supervision-bypass flag, `gh repo delete`, or a `forbid` prefix rule. A few are authorized by
+     your latest request (force push, discarding work, a named IaC stack). Wrappers (`sudo`, `env`,
+     `trap`, `bash -lc`) are unwrapped up to 8 levels; deeper nesting is denied.
+   - **ask** — a boundary only you may cross: a write outside the workspace, a write to a
+     protected file, and changing the permission mode or approving a retry.
+   - **unknown** — nothing proved it either way: an opaque script, a custom command, a shell
+     write inside the workspace, a tool call the plugin has not seen.
+2. **Review, only for `unknown`.** Two stages: a fast binary pass, then one reasoning review of a
+   block that may downgrade it. A deny is final.
+3. **You.** The call comes to you when the model cannot conclude: no model configured, a
+   deadline, an unusable verdict, a backend the runtime cannot call, or the same exact call
+   already denied and retried. Nothing else escalates to you.
+
+Protected files are `.git/`, `.husky/`, `package.json`, `.npmrc`, `Makefile`, `justfile`,
+`taskfile`, `.github/workflows/`, `opencode.json(c)`, `AGENTS.md` / `CLAUDE.md`,
+`.opencode/{rules,commands,agents,skills,hooks,plugins}/`, `.mcp.json`, the global config
+directory, and home startup files (`~/.bashrc`, `~/.zshrc`, `~/.gitconfig`, …). Symlinks are
+resolved. A write there is the user's decision even with a concrete allow rule.
+
+The third block in a row, two unavailable answers in a row, or twenty blocks in a session hand
+the call to you as well. Approving a handed-over call lets the reviewer run again; rejecting
+leaves the counters as they are.
 
 ### Known gaps against Qwen
 
@@ -104,16 +110,15 @@ rejecting leaves the counters as they are.
 
 ### Reviewer settings
 
-Only protected writes, opaque scripts and `classifyAllShell` shell commands reach the reviewer.
-Reviews are two-stage, as in Qwen:
+Only calls the classifier returns as `unknown` reach the reviewer. Reviews are two-stage:
 
 - **Stage 1 (fast)** is a binary pass on the cheapest model: `reviewer.stage1` (Jev) when set,
-  then `reviewer.stage2`, then the session model. It uses the cheapest catalog variant — unless the
-  stage-1 model reference names a `reasoningEffort` — and `autoMode.classifier.timeouts.stage1Ms` (10 s).
+  then `reviewer.stage2`, then the session model. It uses the cheapest catalog variant unless the
+  stage-1 model reference names a `reasoningEffort`, and has a fixed 10 s deadline.
 - **Stage 2 (thinking)** runs only when stage 1 blocks: `reviewer.stage2` when set, then the session
   model, then `reviewer.stage1`. A chat model answers JSON with a short reason; a decision model
-  answers allow/deny. It uses the `reasoningEffort` on its own model reference and
-  `autoMode.classifier.timeouts.stage2Ms` (30 s), and can downgrade the block.
+  answers allow/deny. It uses the `reasoningEffort` on its own model reference, has a fixed 30 s
+  deadline, and can downgrade the block.
 - If the stage-1 model has no callable API (a decision model behind an openai-compatible provider),
   the first pass is retried once with the stage-2 model instead of handing every call to the user.
 - If stage 1 times out, the session model gets one independent review when it differs from the
@@ -134,68 +139,78 @@ the latest instruction and the two previous turns. Assistant and tool messages a
 arguments are projected by action, bounded, and common credential fields and token strings are
 redacted.
 
-Configure the classifier in an `autoMode` block and the models in `reviewer`:
+Configure the gate in an `autoMode` block and the models in `reviewer`:
 
-- `autoMode.hints.{allow,softDeny,hardDeny}` and `autoMode.environment` are Qwen's natural-language
-  lists. Each entry is capped at 200 characters, each list at 50 entries, and `environment` at 20.
-- `autoMode.classifyAllShell` routes every shell command through the reviewer.
-- `autoMode.trusted` is a prefix list of commands that skip the reviewer: `"python scripts/build.py"`
-  trusts that file with any arguments, `"npm test"` trusts the test script, and `"./scripts/lint.sh"`
-  trusts a project command. Matching compares whole words, so `npm test` never matches `npm testx`.
-  A single-word entry that runs arbitrary code (`python`, `node`, `npm`, `rm`, `sudo`) is dropped, and
-  the list is consulted only after destructive actions, protected writes and outside writes are
+- `autoMode.trusted` is a prefix list of commands you trust: `"python scripts/build.py"` trusts that
+  file with any arguments, `"npm test"` trusts the test script, and `"./scripts/lint.sh"` trusts a
+  project command. Matching compares whole words, so `npm test` never matches `npm testx`. A
+  single-word entry that runs arbitrary code (`python`, `node`, `npm`, `rm`, `sudo`) is dropped, and
+  the list is consulted only after destructive actions, boundary writes and protected writes are
   decided — it can skip a review, never a guard.
-- `autoMode.policy` picks a preset (`strict`, `balanced`, `permissive`) for the reviewer's block
-  lists; your own `hints` are merged on top, so the usual config is one word. A command you approve
-  with **always** is remembered for the rest of the session and skips the reviewer when it repeats.
 - `autoMode.rules` is Codex's exec-policy shape: `{ "prefix": ["git", "push"], "decision": "prompt-user" }`.
   Whole words only, the most restrictive of the matching rules wins, and `allow` is dropped when its
   prefix is a bare interpreter (`python`, `npm`, `rm`). `trusted` is the allow-only shorthand, so the
-  two forms can be mixed.
-- `autoMode.allowRoutine` (on by default) runs the standard test and build commands without a review:
-  `npm test`, `npm run test|lint|build|typecheck|check`, the `pnpm`/`yarn`/`bun` equivalents,
-  `pytest`, `python -m pytest`, `cargo test|check|build`, `go test`, `tsc`. A script name outside
-  that set (`npm run deploy`, `bun run start`) still reaches the reviewer, and `allowRoutine: false`
-  turns the list off.
+  two forms can be mixed. `forbid` denies, `prompt-user` asks, `allow` proves the call.
+- A command you approve with **always** — or a path you approve that way — is remembered for the
+  rest of the session and is allowed when it repeats. A plain command matches by whole-word prefix
+  (`npm test` also covers `npm test -- --watch`); a command with quotes, redirects or a pipeline,
+  and a file path, match by value. The list lives in the session
+  (`capsule.permissionMode.approved`), survives a reload and a resume, and is cleared when you
+  switch modes; use `autoMode.trusted` for a rule that outlives the session.
+- **A project's own commands are written with OpenCode's rule shape**, not as plugin options. A
+  concrete `allow` is your own decision, so one line opens `make test` or `npm run dev`:
+
+  ```jsonc
+  "permissions": [
+    { "action": "shell", "resource": "make test *", "effect": "allow" },
+    { "action": "shell", "resource": "npm run dev *", "effect": "allow" }
+  ]
+  ```
+
+  A rule ending in ` *` also matches the command without arguments, the last matching rule wins, and
+  `deny` outranks everything the gate would do. Write narrow allows: a `"resource": "*", "effect":
+  "ask"` rule turns every shell call into a prompt and matches the tool-level rule OpenCode already
+  has. `deny` / `ask` rules are decided before the classifier; a broad `allow` cannot bypass a
+  protected write or a destructive block.
+- `autoMode.inlineScripts` decides whether `node -e`, `node -p` and `python -c`/`python - <<EOF`
+  programs are checked instead of always reviewed. `"read-only"` lets an inline program that names no
+  write, child-process or network call pass the read-only gate; anything that mentions one, and any
+  command the log truncated, still reaches the reviewer. The default is off, because a lexical check
+  cannot see a write that is spelled dynamically (`fs["write"+"FileSync"]`), and the plugin's rule is
+  that a miss falls through to the reviewer, never to an allow.
 - `autoMode.scratchPaths` names directories outside the workspace where a write is scratch rather than a
   boundary crossing, e.g. `["$TMPDIR", "/tmp", "~/Downloads"]`. `$TMPDIR`, `$TMP` and `~` are expanded,
   and `/`, the home directory and its ancestors are dropped because they would turn the workspace
   boundary off. A path that climbs out of the root (`$TMPDIR/../elsewhere`) still asks, and so does a
   write anywhere else outside the workspace.
-- `autoMode.classifier.timeouts.{stage1Ms,stage2Ms}` set the two deadlines (10 s / 30 s). They are the
-  only place a timeout is read from; numbers are milliseconds, and `"10s"` is accepted too.
+- `autoMode.safeDelete` adds directory names whose forced deletion is routine, on top of the
+  built-in set (`node_modules`, `dist`, `build`, …).
 - The agent cannot approve its own denial or change its own mode. A shell command that calls
   `/api/rpc/permission-mode/set`, `setDefault` or `allowRetry` asks for your confirmation; `recent` and
   `stats` only read the log and stay open.
-- `debug: true` writes the decision path (`evaluate`, the branch taken, the reviewer models, the
+- `debug: true` writes the decision path (`evaluate`, the classifier verdict, the reviewer models, the
   provider error behind an unavailable review) to the server log with a `[permission-mode]` prefix.
   Run `opencode --print-logs --log-level debug` to see it. Nothing is written unless it is on.
 
 ```jsonc
 "autoMode": {
-  "hints": {
-    "allow": ["push to origin feature branches"],
-    "softDeny": ["force push"],
-    "hardDeny": ["disable git hooks"]
-  },
-  "environment": ["registry.npmjs.org", "github.com/acme/*"],
   "scratchPaths": ["$TMPDIR", "/tmp"],
-  "classifyAllShell": false,
-  "classifier": { "timeouts": { "stage1Ms": 10000, "stage2Ms": 30000 } }
+  "trusted": ["npm test", "python scripts/build.py"],
+  "rules": [
+    { "prefix": ["git", "push"], "decision": "prompt-user" },
+    { "prefix": ["terraform", "destroy"], "decision": "forbid" }
+  ]
 },
 "reviewer": {
   "stage1": { "provider": "opencode", "id": "jev-1.13" },
   "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>", "reasoningEffort": "low" },
-  "contextTurns": 5,
-  "hints": "Prefer explicit staging-only operations."
+  "contextTurns": 5
 }
 ```
 
-The reviewer applies `hardDeny > softDeny / exact latest-user authorization > allow > environment`.
-`environment` defines what counts as internal, `allow` is an exception to `softDeny` and to the trust
-boundary but never authorizes destructive or credential operations, and every destination outside
-`environment` is a potential exfiltration target. These lists are configuration, not action data, and
-belong only in the global config.
+Every option here is optional. Without `reviewer.stage1`/`stage2` the session model judges the
+calls the classifier could not prove, so the shortest useful config is `{ "defaultMode": "auto" }`.
+The gate itself is fixed: a change to how a command is decided is a code change, not a config key.
 
 The old top-level keys (`reviewModel`, `fastModel`, `reviewTimeoutMs`, `reviewContextTurns`,
 `reviewerHints`) are ignored, as are `reviewer.timeoutMs`, `reviewer.stage1TimeoutMs` and
@@ -211,12 +226,12 @@ review or an approval, and which are safe enough to add to `autoMode.trusted`? I
 default**, because it records command lines; turn it on while you evaluate:
 
 ```jsonc
-"log": { "enabled": true, "includeAllowed": true }
+"log": { "enabled": true, "includeAllowed": false, "maxBytes": 4194304 }
 ```
 
 - The sidecar is `$XDG_DATA_HOME/opencode/permission-mode/decisions.jsonl`
   (`~/.local/share/…` when unset), created `0600` in a `0700` directory. It rotates to `.1` at
-  16 MB, keeping one previous generation, and a failing disk never changes a decision.
+  4 MB, keeping one previous generation, and a failing disk never changes a decision.
 - One JSON object per line. `type: "decision"` records `id`, `ts`, `sessionID`, `action`,
   `commands`, `outcome` (`allow` / `ask` / `deny` / `unavailable`), `gate`, `reason`, `mode`,
   `agent`, `source` (`deterministic` / `reviewer` / `fallback` / `user`), the reviewer verdicts, and
@@ -227,8 +242,11 @@ default**, because it records command lines; turn it on while you evaluate:
   judgement stays visible after the review that followed. These are log keys, not settings.
   `type: "reply"` records your answer (`once` / `always` / `reject`) against the `decisionID` it
   answered.
-- Only non-allow outcomes are written unless `log.includeAllowed` is on. `unavailable` means the
-  reviewer failed or timed out, not that the action was judged.
+- A deny, a hand-over and a reply are always written. An allow is written only when a reviewer
+  produced it — that is the call that cost a model request, and the one worth counting. A
+  deterministic allow (a read, a routine check, a rule, an edit inside the workspace) is not
+  written, because the code already explains it; `log.includeAllowed` writes those too.
+  `unavailable` means the reviewer failed or timed out, not that the action was judged.
 - `gate` names the branch that decided the call: `concrete-allow-rule`, `edit-inside`, `read-only`,
   `routine`, `segments`, `configured-rule`, `trusted`, `plain-shell`, `outside-write`,
   `scratch-write`, `destructive`, `self-approval`, `reviewer`, `fallback` (denial counters),
@@ -296,77 +314,76 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 
 ## Files
 
+- `src/index.ts` — server part: RPC, default mode, new-session initialization, the `auto` hook that dispatches a classify verdict and a reviewer outcome
 - `src/rpc.ts` — `PermissionModeCapsule` contract
-- `src/presets.ts` — rule sets
-- `src/index.ts` — server part: RPC, default mode, new-session initialization, the `auto` policy hook
-- `src/paths.ts` — workspace and symlink checks, env and credential path helpers
-- `src/shell.ts` — read-only, script, protected-write and outside-workspace detection (Bash via `unbash`)
-- `src/destructive.ts` — deterministic block/ask for destructive commands
-- `src/allow.ts` — concrete allow-rule matching and broad-rule rejection
-- `src/tracking.ts` — denial counters and the reasons a call is handed to the user
+- `src/gui.tsx` — Desktop plugin entry (`Plugin.define` with i18n and the header slot)
+- `src/gui/menu.tsx` — the Desktop session-header selector
+- `src/gui/style.css` — the selector's stylesheet, imported `?inline` by the entry
+- `src/tui.tsx` — CLI TUI slash command and command-palette selector
 - `src/log.ts` — the denial sidecar, retry approvals and decision statistics
-- `src/prompts.ts` — reviewer policy text and the stage suffixes
-- `src/reviewer.ts` — bounded context, action projection, redaction, two-stage settings, stage-2 reason parsing, System One detection
-- `src/gui.tsx` — Desktop session-header selector
-- `src/tui.ts` — CLI TUI slash command and command-palette selector
+- `src/core/` — the deterministic layer, pure and free of `ctx` and I/O:
+  - `classify.ts` — the whole deterministic step: `classify()` proves a call safe, catastrophic or a user boundary, and returns `unknown` for everything else
+  - `presets.ts` — rule sets
+  - `paths.ts` — workspace and symlink checks, env and credential path helpers
+  - `shell/` — read-only, script, protected-write and outside-workspace detection (Bash via `unbash`): `index.ts` is the barrel, `tokens.ts` tokenises and parses, `readonly.ts` decides read-only commands, `writes.ts` finds write targets, `scripts.ts` recognises opaque scripts
+  - `destructive.ts` — deterministic block/ask for destructive commands
+  - `allow.ts` — concrete allow-rule matching and broad-rule rejection
+  - `routine.ts` — the built-in routine build/test command table
+  - `rules.ts` — prefix-rule parsing and matching
+  - `trusted.ts` — the trusted-prefix allowlist and remembered-command entries
+- `src/review/` — the model layer:
+  - `review.ts` — the two-stage reviewer: model selection, route cache, stage-1/stage-2 calls, timeouts and the reviewer provenance
+  - `reviewer.ts` — bounded context, action projection, redaction, two-stage settings, stage-2 reason parsing, System One detection
+  - `prompts.ts` — reviewer policy text and the stage suffixes
+  - `tracking.ts` — denial counters and the reasons a call is handed to the user
 
 ## Config
 
-Add to the global `~/.config/opencode/opencode.jsonc` (V2 reads the same file). Every key is shown
-here; drop the ones you do not want, they fall back to the defaults in the table below.
+Add to the global `~/.config/opencode/opencode.jsonc` (V2 reads the same file). The block below is the
+whole minimal setup: the gate itself is in code, so a normal command is allowed with no configuration
+at all. Every other key is an optional override, listed in the table below.
 
 ```jsonc
 "plugins": [
   {
     "package": "/absolute/path/to/opencode-permission-mode",
     "options": {
-      "debug": false,
       "defaultMode": "auto",
-      "log": {
-        "enabled": true,
-        "includeAllowed": true,
-        "path": "~/.local/share/opencode/permission-mode/decisions.jsonl",
-        "maxBytes": 16777216,
-        "ringSize": 200
-      },
+      "log": { "enabled": true, "maxBytes": 4194304 },
       "autoMode": {
-        "policy": "balanced",
-        "hints": {
-          "allow": ["push to origin feature branches"],
-          "softDeny": ["force push"],
-          "hardDeny": ["disable git hooks"]
-        },
-        "environment": ["registry.npmjs.org"],
-        "trusted": ["npm test"],
-        "rules": [{ "prefix": ["git", "push"], "decision": "prompt-user" }],
-        "scratchPaths": ["$TMPDIR", "/tmp"],
-        "classifyAllShell": false,
-        "allowRoutine": true,
-        "safeDelete": [],
-        "limits": {
-          "maxConsecutiveBlock": 3,
-          "maxConsecutiveUnavailable": 2,
-          "maxTotalDenials": 20
-        },
-        "classifier": { "timeouts": { "stage1Ms": 10000, "stage2Ms": 30000 } }
+        "inlineScripts": "read-only",
+        "scratchPaths": ["$TMPDIR", "$TMP"],
+        "safeDelete": [".dart_tool"]
       },
       "reviewer": {
         "stage1": { "provider": "opencode", "id": "jev-1.13" },
-        "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>", "reasoningEffort": "low" },
-        "contextTurns": 5,
-        "hints": "Prefer explicit staging-only operations."
+        "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>", "reasoningEffort": "low" }
       }
     }
   }
 ]
 ```
 
-The denial counters default to Qwen's numbers — 3 consecutive blocks, 2 consecutive unavailable
-answers, 20 denials per session — and `autoMode.limits` moves them (consecutive limits 1–50, total
-1–500). MCP tools (`magpie_*`, `mcp_*`, `<server>__<tool>`) and `execute` are always allowed, as is
-every other non-shell action except a protected write. Omitting an option falls back to the
-built-in defaults. Put these options only in the global config — a repository must not be able to
-widen them. A new session starts in `defaultMode` when nothing was stored for it.
+- `defaultMode` and `log` are the only operational keys.
+- `autoMode.inlineScripts` is the one gate worth turning on: a read-only `node -e` / `python -c`
+  then passes without a review.
+- `autoMode.routine` is not a thing: the routine set is in the code, and a project's own commands are
+  added with a `permissions` rule (`{ "action": "shell", "resource": "make test *", "effect": "allow" }`),
+  which skips the reviewer without any plugin option.
+- `scratchPaths` and `safeDelete` only widen two boundary lists; leave them out for the defaults.
+- `reviewer.stage1` / `stage2` name the models for the calls the code could not decide. Without them
+  the session model is used, so a config can be as short as `{ "defaultMode": "auto" }`.
+- `autoMode.trusted` and `autoMode.rules` are allowlists and prefix rules for commands you have
+  already decided to trust. They are optional by design: they can prove a call safe or pin a
+  boundary, but they never cross a guard.
+- `autoMode.inlineScripts`, `safeDelete` and `scratchPaths` are the three exceptions to the fixed
+  gate that are worth configuring per machine.
+
+The denial counters are fixed at Qwen's numbers — 3 consecutive blocks, 2 consecutive unavailable
+answers, 20 denials per session. MCP tools (`magpie_*`, `mcp_*`, `<server>__<tool>`) and `execute`
+are always allowed, as is every other non-shell action except a protected write. Omitting an option
+falls back to the built-in defaults. Put these options only in the global config — a repository must
+not be able to widen them. A new session starts in `defaultMode` when nothing was stored for it.
 
 ### Every option
 
@@ -375,33 +392,20 @@ widen them. A new session starts in `defaultMode` when nothing was stored for it
 | `reviewer.stage2` | `{ provider, id, variant?, type?, reasoningEffort? }` | session model | Preferred model for the stage-2 review and the fallback stage-1 pass; called as chat unless it is a System One model. |
 | `reviewer.stage1` | `{ provider, id, variant?, type?, reasoningEffort? }` | — | Preferred model for the stage-1 pass. A System One model is called through the decisions API; any other model is called as chat. |
 | `reviewer.contextTurns` | number 1–8 | `5` | Recent **user** turns given to the reviewer. |
-| `reviewer.hints` | string, ≤ 2000 chars | — | Free-form extra instructions appended to the review policy. |
-| `autoMode.hints.allow` | string[] | `[]` | Trusted actions; an exception to soft deny and the trust boundary, never to a destructive or credential operation. |
-| `autoMode.hints.softDeny` | string[] | `[]` | Actions to refuse unless the latest user turn authorizes them. |
-| `autoMode.hints.hardDeny` | string[] | `[]` | Always refused, even when the user asked. |
-| `autoMode.environment` | string[] | `[]` | Trusted destinations (hosts, registries, paths); anything else is a potential exfiltration target. |
 | `autoMode.trusted` | string[] | `[]` | Command prefixes that skip the reviewer, e.g. `"python scripts/build.py"` or `"npm test"`. A bare interpreter (`python`, `npm`, `rm`) is dropped, and destructive actions, protected writes and outside writes are still decided first. |
 | `autoMode.rules` | `{ prefix: string[], decision }[]` | `[]` | Prefix rules with `allow`, `prompt-user` or `forbid`; the most restrictive match wins. `trusted` is the allow-only shorthand. A rule never crosses a forbidden action, a protected write or an outside write. |
-| `autoMode.allowRoutine` | boolean | `true` | Allow the fixed routine set (`npm test`, `npm run test\|lint\|build\|typecheck\|check`, `pytest`, `cargo test\|check\|build`, `go test`, `tsc`) without a review. An arbitrary script name (`npm run deploy`) still reaches the reviewer. |
+| `autoMode.inlineScripts` | `"off"` \| `"read-only"` | `"off"` | Check `node -e`, `node -p` and `python -c`/`python - <<EOF` programs against a write / child-process / network deny list instead of always reviewing them. `"read-only"` lets a program that mentions none of those pass the read-only gate. |
 | `autoMode.safeDelete` | string[] | `[]` | Extra directory names whose forced deletion is routine, on top of the built-in `node_modules`, `dist`, `build`, `.next`, `coverage`, `tmp`, `out`, `target`, `.cache`, `.turbo`, `.parcel-cache`, `storybook-static`, `vendor`, and anything under `/tmp/`. A target containing `..`, or any other path, still reaches the reviewer. |
 | `autoMode.scratchPaths` | string[] | `[]` | Directories outside the workspace where a write is scratch, not a boundary crossing. `$TMPDIR`, `$TMP` and `~` are expanded; `/`, the home directory and its ancestors are dropped. A path that resolves out of the root, and any other outside target, still asks. |
-| `autoMode.policy` | `strict \| balanced \| permissive` | — | A named preset for the reviewer's block lists, merged under your own hints. `strict` blocks writes, installs and network; `balanced` blocks force push, history rewrite, recursive deletion, privilege and installs; `permissive` blocks only infrastructure destruction and publishing. |
-| `autoMode.classifyAllShell` | boolean | `false` | Send every shell command to the reviewer, read-only ones included. |
-| `autoMode.classifier.timeouts.stage1Ms` | ms or `"10s"`, ≥ 100 | `10000` | Stage-1 deadline. |
-| `autoMode.classifier.timeouts.stage2Ms` | ms or `"30s"`, ≥ 100 | `30000` | Stage-2 deadline. |
-| `autoMode.limits.maxConsecutiveBlock` | number 1–50 | `3` | Consecutive blocks before every later call is handed to you. |
-| `autoMode.limits.maxConsecutiveUnavailable` | number 1–50 | `2` | Consecutive reviewer failures before every later call is handed to you. |
-| `autoMode.limits.maxTotalDenials` | number 1–500 | `20` | Denials per session before every later call is handed to you. |
 | `defaultMode` | `auto \| full` | `auto` | Mode for a session with nothing stored yet. |
 | `log.enabled` | boolean | `false` | Write the denial sidecar. Off by default: it records command lines. |
-| `log.includeAllowed` | boolean | `false` | Also write decisions that were allowed, not only ask/deny/unavailable. |
+| `log.includeAllowed` | boolean | `false` | Also write the deterministic allows (read-only, routine, rule, in-workspace edit). Off by default: an allow a reviewer produced is always written, because that is the call that cost a model request. |
 | `log.path` | string | `$XDG_DATA_HOME/opencode/permission-mode/decisions.jsonl` | Where the sidecar lives; `~` is expanded. |
-| `log.maxBytes` | number | `16777216` (16 MB) | Size at which the sidecar rotates to `.1` (one generation kept). |
+| `log.maxBytes` | number | `4194304` (4 MB) | Size at which the sidecar rotates to `.1` (one generation kept). |
 | `log.ringSize` | number 1–5000 | `200` | Decisions kept in memory for `recent`/`stats` when the file is off. |
 | `debug` | boolean | `false` | Write the decision path to the server log with a `[permission-mode]` prefix. |
 
-Each hint entry is capped at 200 characters and each list at 50 entries (`environment` at 20);
-longer values are truncated. A `model` reference needs both `provider` and `id`; an incomplete
+A `model` reference needs both `provider` and `id`; an incomplete
 reference is ignored rather than guessed at. Run `opencode --print-logs --log-level debug` with
 `debug: true` to see why a call was allowed, asked or denied.
 

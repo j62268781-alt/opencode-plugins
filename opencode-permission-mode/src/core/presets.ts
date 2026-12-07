@@ -1,4 +1,4 @@
-import type { PermissionMode } from "./rpc.js"
+import type { PermissionMode } from "../rpc.js"
 
 export type Rule = { action: string; resource: string; effect: "allow" | "deny" | "ask" }
 /**

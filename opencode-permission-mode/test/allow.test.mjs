@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { hasSpecificAllow, isDangerousAllow } from "../dist-test/allow.js"
+import { hasSpecificAllow, isDangerousAllow } from "../dist-test/core/allow.js"
 
 const allow = (action, resource) => ({ action, resource, effect: "allow" })
 

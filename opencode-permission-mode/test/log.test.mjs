@@ -66,6 +66,24 @@ test("allowed decisions stay in memory unless includeAllowed is set", () => {
   assert.deepEqual(log.recent().map((record) => record.outcome), ["deny"])
 })
 
+test("an allow the reviewer produced is written, a deterministic one is not", () => {
+  const { file } = workspace()
+  const log = new DecisionLog(logSettings({ log: { enabled: true, path: file } }))
+  // A model request is the expensive decision, so it is the one the file keeps.
+  log.record(entry("allow", ["node -e '...'"], "reviewer", { source: "reviewer" }))
+  const deterministic = entry("allow", ["ls -la"], "read-only")
+  log.record(deterministic)
+  log.record(entry("allow", ["npm run build"], "routine"))
+
+  const written = readLog(file)
+  assert.equal(written.length, 1)
+  assert.equal(written[0].gate, "reviewer")
+  assert.equal(written[0].source, "reviewer")
+
+  // The in-memory ring still holds the fast-path decision, so a retry can name it.
+  assert.ok(log.find(deterministic.id))
+})
+
 test("includeAllowed writes every decision", () => {
   const { file } = workspace()
   const log = new DecisionLog(logSettings({ log: { enabled: true, includeAllowed: true, path: file } }))

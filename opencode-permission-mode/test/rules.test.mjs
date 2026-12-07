@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { matchRule, prefixRules } from "../dist-test/rules.js"
+import { matchRule, prefixRules } from "../dist-test/core/rules.js"
 
 test("rules carry a decision and are matched by whole-word prefix", () => {
   const rules = prefixRules({

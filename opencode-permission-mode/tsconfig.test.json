@@ -8,14 +8,23 @@
   "include": [
     "src/index.ts",
     "src/rpc.ts",
-    "src/presets.ts",
-    "src/prompts.ts",
-    "src/paths.ts",
-    "src/shell.ts",
-    "src/destructive.ts",
-    "src/tracking.ts",
-    "src/allow.ts",
-    "src/reviewer.ts",
-    "src/log.ts"
+    "src/log.ts",
+    "src/core/allow.ts",
+    "src/core/classify.ts",
+    "src/core/destructive.ts",
+    "src/core/paths.ts",
+    "src/core/presets.ts",
+    "src/core/routine.ts",
+    "src/core/rules.ts",
+    "src/core/shell/index.ts",
+    "src/core/shell/readonly.ts",
+    "src/core/shell/scripts.ts",
+    "src/core/shell/tokens.ts",
+    "src/core/shell/writes.ts",
+    "src/core/trusted.ts",
+    "src/review/prompts.ts",
+    "src/review/review.ts",
+    "src/review/reviewer.ts",
+    "src/review/tracking.ts"
   ]
 }

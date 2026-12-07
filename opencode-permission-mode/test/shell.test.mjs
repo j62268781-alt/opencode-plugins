@@ -3,10 +3,11 @@ import test from "node:test"
 import {
   commandSegments,
   isReadOnlyCommand,
+  isReadOnlyInlineScript,
   runsUnknownScript,
   writesOutsideWorkspace,
   writesProtectedPath,
-} from "../dist-test/shell.js"
+} from "../dist-test/core/shell/index.js"
 
 test("unbash splits compound commands for the read-only check", () => {
   assert.equal(isReadOnlyCommand("git status && git diff"), true)
@@ -116,6 +117,15 @@ test("a backslash-escaped location variable is still an outside write", () => {
   assert.equal(writesOutsideWorkspace("D:/proj", "Set-Content -Path $PWD\\notes.txt -Value x"), undefined)
 })
 
+test("an arrow function is not a redirect", () => {
+  // `x => y` inside an inline program used to be read as a write to `y`.
+  assert.equal(writesOutsideWorkspace("D:/proj", `node -e "const f=x=>x; console.log(f(1))"`), undefined)
+  assert.equal(writesOutsideWorkspace("D:/proj", `node -e "rows.filter(r=>r.type==='a')"`), undefined)
+  // A real redirect outside the workspace is still found.
+  assert.equal(writesOutsideWorkspace("D:/proj", "echo x > ../outside.txt"), "../outside.txt")
+  assert.equal(writesOutsideWorkspace("D:/proj", "echo x 2> ../err.txt"), "../err.txt")
+})
+
 test("a printing sed and a wait are read-only, an editing one is not", () => {
   assert.equal(isReadOnlyCommand('sed -n "795,815p" src/a.ts'), true)
   assert.equal(isReadOnlyCommand('sed -n "1,5p" a'), true)
@@ -131,6 +141,44 @@ test("a printing sed and a wait are read-only, an editing one is not", () => {
   assert.equal(isReadOnlyCommand("sed -f script.sed f"), false)
   // A script cannot read a credential the way `cat` cannot.
   assert.equal(isReadOnlyCommand("sed -n p ~/.ssh/id_rsa"), false)
+})
+
+test("a discarded stream does not turn a read into a write", () => {
+  assert.equal(isReadOnlyCommand("ls -la dist 2>/dev/null"), true)
+  assert.equal(isReadOnlyCommand("grep -l x app.asar 2>/dev/null"), true)
+  assert.equal(isReadOnlyCommand("rg -n icon src >/dev/null"), true)
+  // A real file is still a write.
+  assert.equal(isReadOnlyCommand("ls -la dist 2>err.txt"), false)
+  assert.equal(isReadOnlyCommand("rg -n icon src > out.txt"), false)
+})
+
+test("an inline program that only reads is read-only", () => {
+  assert.equal(isReadOnlyInlineScript('node -e \'console.log(require("fs").readFileSync("a","utf8"))\''), true)
+  assert.equal(isReadOnlyInlineScript("node -p '1+1'"), true)
+  assert.equal(isReadOnlyInlineScript("python3 -c 'print(open(\"a\").read())'"), true)
+  assert.equal(isReadOnlyInlineScript("python3 - <<'EOF'\nprint(1)\nEOF"), true)
+  // Anything that writes, spawns or reaches the network is not.
+  assert.equal(isReadOnlyInlineScript('node -e \'require("fs").writeFileSync("a","x")\''), false)
+  assert.equal(isReadOnlyInlineScript('node -e \'require("child_process").execSync("rm -rf x")\''), false)
+  assert.equal(isReadOnlyInlineScript("python3 - <<'EOF'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF"), false)
+  assert.equal(isReadOnlyInlineScript("python3 -c 'import shutil; shutil.rmtree(\"x\")'"), false)
+  // A double-quoted program that expands a variable is not judged here.
+  assert.equal(isReadOnlyInlineScript('node -e "$SCRIPT"'), false)
+  assert.equal(isReadOnlyInlineScript("ls -la"), false)
+})
+
+test("dart format names the files it rewrites", () => {
+  assert.equal(writesOutsideWorkspace("D:/proj", "dart format ../outside/x.dart"), "../outside/x.dart")
+  assert.equal(writesOutsideWorkspace("D:/proj", "dart format lib"), undefined)
+  // `dart analyze` writes nothing.
+  assert.equal(writesOutsideWorkspace("D:/proj", "dart analyze ../outside"), undefined)
+})
+
+test("sqlite3 is read-only only in readonly mode and without a writing dot-command", () => {
+  assert.equal(isReadOnlyCommand("sqlite3 -readonly ~/.local/share/opencode/opencode.db '.schema event'"), true)
+  assert.equal(isReadOnlyCommand("sqlite3 opencode.db '.schema event'"), false)
+  assert.equal(isReadOnlyCommand("sqlite3 -readonly opencode.db '.output out.txt' 'select 1'"), false)
+  assert.equal(isReadOnlyCommand("sqlite3 -readonly opencode.db '.backup copy.db'"), false)
 })
 
 test("segments are the commands of a chain, or nothing when it is ambiguous", () => {
