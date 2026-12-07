@@ -1,31 +1,56 @@
-/* Session-header chip: quiet like the context chip, not a bordered button. */
+/* Session-header chip: the context usage chip's metrics, so both sit on one line. */
 .permission-mode {
   position: relative;
   display: inline-flex;
   align-items: center;
   --permission-hover: var(--v2-overlay-simple-overlay-hover, rgba(128, 128, 128, 0.12));
+  --permission-pressed: var(--v2-overlay-simple-overlay-pressed, rgba(128, 128, 128, 0.18));
 }
 
 .permission-mode-trigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
+  height: 28px;
   padding: 0 6px;
-  border: 1px solid transparent;
+  border: none;
   border-radius: 6px;
-  background: transparent;
-  color: inherit;
+  background-color: transparent;
+  color: var(--v2-text-text-muted, inherit);
   font-size: 13px;
   font-weight: 440;
-  line-height: 1;
-  opacity: 0.72;
+  line-height: 20px;
+  letter-spacing: -0.04px;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.permission-mode-trigger svg {
+  color: var(--v2-icon-icon-muted, inherit);
 }
 
 .permission-mode-trigger:hover {
-  background: var(--permission-hover);
-  opacity: 1;
+  background-color: var(--permission-hover);
+}
+
+.permission-mode-trigger:active {
+  background-color: var(--permission-pressed);
+}
+
+.permission-mode-trigger[aria-expanded="true"] {
+  background-color: var(--permission-pressed);
+  color: var(--v2-text-text-base, inherit);
+}
+
+.permission-mode-trigger[aria-expanded="true"] svg {
+  color: var(--v2-icon-icon-base, inherit);
+}
+
+.permission-mode-trigger.is-icon-only {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
 }
 
 /* Matches OpenCode's menu-v2 flyout used by the model / thinking-strength picker. */

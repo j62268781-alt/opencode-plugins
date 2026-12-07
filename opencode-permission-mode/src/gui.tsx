@@ -104,12 +104,19 @@ function HeaderMenu(props: { ctx: Ctx; sessionID: () => string; iconOnly?: boole
 
   return (
     <div ref={root} class="permission-mode" data-permission-mode="true">
-      <button type="button" class="permission-mode-trigger" onClick={toggle} aria-label={label()}>
+      <button
+        type="button"
+        class="permission-mode-trigger"
+        classList={{ "is-icon-only": props.iconOnly }}
+        onClick={toggle}
+        aria-label={label()}
+        aria-expanded={open()}
+      >
         <ui.Icon name="shield" size="normal" />
         <Show when={!props.iconOnly}>
           <span class="permission-mode-label">{label()}</span>
+          <ui.Icon name="chevron-down" size="normal" />
         </Show>
-        <ui.Icon name="chevron-down" size="normal" />
       </button>
       <Show when={open()}>
         <div class="permission-mode-menu" role="menu">
