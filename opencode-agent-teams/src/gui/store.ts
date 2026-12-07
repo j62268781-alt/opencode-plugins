@@ -1,17 +1,8 @@
 /** Panel data store: RPC-backed reactive state with light polling (disk truth stays with the server part). */
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
+import type { Context, MountedSession } from "@opencode/plugin/gui";
 import { TeamsRpc, type TeamSummary } from "../shared/rpc.ts";
-
-export interface GuiCtx {
-  client: {
-    rpc<T>(definition: T): Record<string, (input: never) => Promise<unknown>>;
-    event?: { subscribe(input: { signal: AbortSignal }): AsyncIterable<{ type: string; data?: Record<string, unknown> }> };
-  };
-  options?: Record<string, unknown>;
-  t?: (key: string) => string;
-  layout?: { side?: { width?(panel: string): number | undefined } };
-}
 
 export interface MemberView {
   name: string;
@@ -54,9 +45,11 @@ export interface MailView {
   readAt?: number;
 }
 
-function rpcClient(ctx: GuiCtx) {
-  // Same contract object as the server part; the host binds it to this server's RPC route.
-  return ctx.client.rpc(TeamsRpc) as unknown as Record<string, (input: never) => Promise<unknown>>;
+function rpcAt(session: MountedSession) {
+  return {
+    rpc: session.server.client.rpc(TeamsRpc),
+    options: { location: { directory: session.directory } },
+  };
 }
 
 const [teams, setTeams] = createSignal<TeamSummary[]>([]);
@@ -64,6 +57,49 @@ const [selected, setSelected] = createSignal<string | undefined>(undefined);
 const [team, setTeam] = createStore<{ current?: TeamView }>({});
 const [mail, setMail] = createSignal<MailView[]>([]);
 const [connected, setConnected] = createSignal(true);
+// The side panel may open before the location has booted the plugin (the RPC answers
+// `rpc.unavailable` for a few seconds). Keep "not loaded yet" apart from "no team".
+const [loaded, setLoaded] = createSignal(false);
+const [lastError, setLastError] = createSignal("");
+let workspace: MountedSession | undefined;
+
+function sameWorkspace(session: MountedSession) {
+  return workspace?.server.client === session.server.client && workspace.directory === session.directory;
+}
+
+/** The panel queries the server and directory of its routed session. */
+export function bindWorkspace(session: MountedSession): void {
+  if (sameWorkspace(session)) return;
+  workspace = session;
+  batch(() => {
+    setTeams([]);
+    setSelected(undefined);
+    setTeam("current", undefined);
+    setMail([]);
+    setLoaded(false);
+    setConnected(true);
+    setLastError("");
+  });
+  void store.refreshAll();
+}
+
+function reportError(error: unknown) {
+  setConnected(false);
+  setLastError(error instanceof Error ? error.message : String(error));
+}
+
+/** Team summaries for the composer, which can be shown while the panel is closed. */
+export async function teamsIn(session: MountedSession, input: { includeArchived?: boolean } = {}): Promise<TeamSummary[]> {
+  const { rpc, options } = rpcAt(session);
+  const result = (await rpc.list(input, options)) as { teams: TeamSummary[] };
+  return result.teams;
+}
+
+export async function approveTeam(session: MountedSession, id: string) {
+  const { rpc, options } = rpcAt(session);
+  await rpc.approve({ teamId: id }, options);
+  if (sameWorkspace(session) && selected() === id) await store.refresh();
+}
 
 export const store = {
   teams,
@@ -71,67 +107,73 @@ export const store = {
   team: () => team.current,
   mail,
   connected,
+  loaded,
+  lastError,
   select(id: string | undefined) {
-    setSelected(id);
+    if (id === selected()) return;
+    batch(() => {
+      setSelected(id);
+      setTeam("current", undefined);
+      setMail([]);
+    });
     void store.refresh(id);
   },
   async refreshAll() {
+    const session = workspace;
+    if (!session) return;
     try {
-      const result = (await rpcClient(storeGuiCtx!).list({} as never)) as { teams: TeamSummary[] };
-      setTeams(result.teams);
-      setConnected(true);
-      if (!selected() && result.teams.length) setSelected(result.teams[0]!.id);
-      if (selected()) await store.refresh(selected());
-    } catch {
-      setConnected(false);
+      const listed = await teamsIn(session, { includeArchived: true });
+      if (workspace !== session) return;
+      batch(() => {
+        setTeams(listed);
+        setConnected(true);
+        setLoaded(true);
+        setLastError("");
+      });
+      if (listed.some((item) => item.id === selected())) await store.refresh();
+      else store.select(listed[0]?.id);
+    } catch (error) {
+      if (workspace === session) reportError(error);
     }
   },
   async refresh(id: string | undefined = selected()) {
-    if (!id) return;
+    const session = workspace;
+    if (!id || !session) return;
+    const { rpc, options } = rpcAt(session);
     try {
-      const result = (await rpcClient(storeGuiCtx!).state({ teamId: id } as never)) as { team: TeamView };
-      setTeam("current", result.team as unknown as TeamView);
-      const mailResult = (await rpcClient(storeGuiCtx!).mail({ teamId: id } as never)) as { messages: MailView[] };
-      setMail(mailResult.messages);
-      setConnected(true);
-    } catch {
-      setConnected(false);
+      const [result, mailResult] = await Promise.all([
+        rpc.state({ teamId: id }, options),
+        rpc.mail({ teamId: id }, options),
+      ]) as [{ team: TeamView }, { messages: MailView[] }];
+      if (workspace !== session || selected() !== id) return;
+      batch(() => {
+        setTeam("current", result.team);
+        setMail(mailResult.messages);
+        setConnected(true);
+        setLastError("");
+      });
+    } catch (error) {
+      if (workspace === session && selected() === id) reportError(error);
     }
-  },
-  async approve(id: string) {
-    await rpcClient(storeGuiCtx!).approve({ teamId: id } as never);
-    await store.refresh(id);
   },
 };
 
-let storeGuiCtx: GuiCtx | undefined;
-let timer: ReturnType<typeof setInterval> | undefined;
-
-export function startStore(ctx: GuiCtx): void {
-  storeGuiCtx = ctx;
-  void store.refreshAll();
+export function startStore(ctx: Context): () => void {
   // Light poll keeps the panel fresh even when live events are missed (SSE has no replay).
-  timer = setInterval(() => void store.refreshAll(), 2_500);
-  if (ctx.client.event?.subscribe) {
-    const controller = new AbortController();
-    void (async () => {
-      try {
-        for await (const event of ctx.client.event!.subscribe({ signal: controller.signal })) {
-          if (String(event.type).startsWith("rpc.agent-teams.")) void store.refreshAll();
-        }
-      } catch {
-        /* aborted */
+  const timer = setInterval(() => void store.refreshAll(), 2_500);
+  const controller = new AbortController();
+  void (async () => {
+    try {
+      for await (const event of ctx.client.event.subscribe({ signal: controller.signal })) {
+        if (String(event.type).startsWith("rpc.agent-teams.")) void store.refreshAll();
       }
-    })();
-    cleanupFns.push(() => controller.abort());
-  }
-}
-
-export const cleanupFns: (() => void)[] = [];
-
-export function stopStore(): void {
-  if (timer) clearInterval(timer);
-  timer = undefined;
-  for (const fn of cleanupFns) fn();
-  cleanupFns.length = 0;
+    } catch {
+      // Polling covers unavailable or interrupted event streams.
+    }
+  })();
+  return () => {
+    clearInterval(timer);
+    controller.abort();
+    workspace = undefined;
+  };
 }

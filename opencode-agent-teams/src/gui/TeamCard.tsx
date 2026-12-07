@@ -1,6 +1,5 @@
 /** ```agent-teams fenced block → transcript card. Body is the JSON the captain prints after create/edit. */
 import { For, Show } from "solid-js";
-import { store } from "./store.ts";
 import { statusBorder, statusColor } from "./ActivityPanel.tsx";
 
 export interface CardPayload {
@@ -24,7 +23,7 @@ export function parseCard(code: string): CardPayload | undefined {
   }
 }
 
-export function TeamCard(props: { payload: CardPayload; approveLabel: string }) {
+export function TeamCard(props: { payload: CardPayload; approveLabel: string; onApprove(): Promise<void> }) {
   const done = () => (props.payload.tasks ?? []).filter((t) => t.status === "completed").length;
   return (
     <div class="at-card" style={{ padding: "10px 12px", "border-radius": "10px", border: "1px solid var(--at-st-claimed-border)", background: "var(--at-bg-card)", color: "var(--at-text)", "font-size": "12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
@@ -60,7 +59,7 @@ export function TeamCard(props: { payload: CardPayload; approveLabel: string }) 
         </For>
       </div>
       <Show when={props.payload.phase === "staged"}>
-        <button class="at-btn" style={{ "align-self": "flex-start" }} onClick={() => void store.approve(props.payload.teamId)}>
+        <button type="button" class="at-btn" style={{ "align-self": "flex-start" }} onClick={() => void props.onApprove()}>
           ▶ {props.approveLabel}
         </button>
       </Show>

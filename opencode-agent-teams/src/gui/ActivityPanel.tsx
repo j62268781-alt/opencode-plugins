@@ -1,7 +1,7 @@
 /** Activity panel: team overview + roster, DAG view, mailbox feed. Solid components. */
 import { For, Show, Switch, Match, createMemo } from "solid-js";
-import { store } from "./store.ts";
 import type { TaskView, TeamView } from "./store.ts";
+import type { createT } from "./locales.ts";
 
 /** Task states map onto the host's semantic token families (see theme.css). */
 const STATUS_TOKENS: Record<string, string> = {
@@ -25,7 +25,7 @@ export function statusBorder(status: string): string {
   return `var(--at-st-${STATUS_TOKENS[status] ?? "pending"}-border)`;
 }
 
-export type T = (key: "panel.title" | "panel.overview" | "panel.dag" | "panel.mail" | "panel.empty" | "panel.disconnected" | "status.staged" | "status.running" | "status.halted" | "approve" | "progress" | "members" | "tasks" | "mail.empty" | "mail.latest", vars?: Record<string, string | number>) => string;
+type T = ReturnType<typeof createT>;
 
 function Pill(props: { status: string }) {
   return (
@@ -35,40 +35,42 @@ function Pill(props: { status: string }) {
   );
 }
 
-export function Overview(props: { team: TeamView; t: T }) {
+export function Overview(props: { team: TeamView; t: T; onApprove(id: string): Promise<void> }) {
   const done = createMemo(() => props.team.tasks.filter((t) => t.status === "completed").length);
   const percent = createMemo(() => (props.team.tasks.length ? Math.round((done() / props.team.tasks.length) * 100) : 0));
   return (
-    <div style={{ display: "flex", "flex-direction": "column", gap: "10px", "font-size": "12px", padding: "8px" }}>
-      <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
-        <strong style={{ "font-size": "13px" }}>{props.team.name}</strong>
-        <span style={{ color: "var(--at-text-muted)" }}>
-          <Switch>
-            <Match when={props.team.phase === "staged"}>{props.t("status.staged")}</Match>
-            <Match when={props.team.halted}>{props.t("status.halted")}</Match>
-            <Match when={true}>{props.t("status.running")}</Match>
-          </Switch>
-        </span>
-      </div>
-      <Show when={props.team.description}>
-        <div style={{ opacity: 0.8, "white-space": "pre-wrap" }}>{props.team.description}</div>
-      </Show>
-      <div>
-        <div class="at-track">
-          <div class="at-fill" style={{ width: `${percent()}%` }} />
+    <div class="at-stack">
+      <section class="at-panel-card at-stack">
+        <div class="at-card-heading">
+          <strong>{props.team.name}</strong>
+          <span class="at-team-status">
+            <Switch>
+              <Match when={props.team.phase === "staged"}>{props.t("status.staged")}</Match>
+              <Match when={props.team.halted}>{props.t("status.halted")}</Match>
+              <Match when={true}>{props.t("status.running")}</Match>
+            </Switch>
+          </span>
         </div>
-        <div style={{ color: "var(--at-text-muted)", "margin-top": "4px" }}>{props.t("progress", { done: done(), total: props.team.tasks.length })}</div>
-      </div>
-      <Show when={props.team.phase === "staged" && !props.team.halted}>
-        <button class="at-btn" style={{ "align-self": "flex-start" }} onClick={() => void store.approve(props.team.id)}>
-          ▶ {props.t("approve")}
-        </button>
-      </Show>
-      <div>
-        <div style={{ color: "var(--at-text-muted)", "margin-bottom": "4px" }}>{props.t("members")}</div>
+        <Show when={props.team.description}>
+          <div style={{ opacity: 0.8, "white-space": "pre-wrap" }}>{props.team.description}</div>
+        </Show>
+        <div>
+          <div class="at-track" role="progressbar" aria-label={props.t("tasks")} aria-valuenow={percent()}>
+            <div class="at-fill" style={{ width: `${percent()}%` }} />
+          </div>
+          <div style={{ color: "var(--at-text-muted)", "margin-top": "4px" }}>{props.t("progress", { done: done(), total: props.team.tasks.length })}</div>
+        </div>
+        <Show when={props.team.phase === "staged" && !props.team.halted}>
+          <button type="button" class="at-btn" style={{ "align-self": "flex-start" }} onClick={() => void props.onApprove(props.team.id)}>
+            ▶ {props.t("approve")}
+          </button>
+        </Show>
+      </section>
+      <section class="at-panel-card">
+        <h3 class="at-section-title">{props.t("members")}</h3>
         <For each={props.team.members}>
           {(member) => (
-            <div style={{ display: "flex", gap: "8px", "align-items": "center", padding: "2px 0" }}>
+            <div class="at-member-row">
               <span
                 style={{
                   width: "8px",
@@ -78,7 +80,7 @@ export function Overview(props: { team: TeamView; t: T }) {
                   background: member.status === "working" ? statusColor("in_progress") : member.status === "idle" ? statusColor("completed") : "var(--at-text-faint)",
                 }}
               />
-              <span style={{ "font-weight": 500 }}>{member.name}</span>
+              <strong>{member.name}</strong>
               <Show when={member.role}>
                 <span style={{ color: "var(--at-text-muted)" }}>{member.role}</span>
               </Show>
@@ -86,20 +88,20 @@ export function Overview(props: { team: TeamView; t: T }) {
             </div>
           )}
         </For>
-      </div>
-      <div>
-        <div style={{ color: "var(--at-text-muted)", "margin-bottom": "4px" }}>{props.t("tasks")}</div>
+      </section>
+      <section class="at-panel-card">
+        <h3 class="at-section-title">{props.t("tasks")}</h3>
         <For each={props.team.tasks}>{(task) => <TaskRow task={task} />}</For>
-      </div>
+      </section>
     </div>
   );
 }
 
 function TaskRow(props: { task: TaskView }) {
   return (
-    <div style={{ display: "flex", gap: "8px", "align-items": "baseline", padding: "2px 0" }}>
+    <div class="at-task-row">
       <span class="at-mono" style={{ color: "var(--at-text-faint)" }}>{props.task.id}</span>
-      <span style={{ flex: 1 }}>
+      <div class="at-task-text">
         {props.task.subject}
         <Show when={props.task.assignee}>
           <span style={{ color: "var(--at-text-muted)" }}> · {props.task.assignee}</span>
@@ -107,7 +109,12 @@ function TaskRow(props: { task: TaskView }) {
         <Show when={props.task.dependencies.length}>
           <span style={{ color: "var(--at-text-faint)", "font-size": "10px" }}> ← {props.task.dependencies.join(",")}</span>
         </Show>
-      </span>
+        <Show when={props.task.output}>
+          <div style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere", color: "var(--at-text-muted)", "margin-top": "4px" }}>
+            {props.task.output}
+          </div>
+        </Show>
+      </div>
       <Pill status={props.task.status} />
     </div>
   );
@@ -141,15 +148,16 @@ export function DagView(props: { team: TeamView }) {
     return [...byDepth.entries()].sort((a, b) => a[0] - b[0]);
   });
   return (
-    <div style={{ display: "flex", "flex-direction": "column", gap: "8px", padding: "8px", "font-size": "12px" }}>
+    <div class="at-stack">
       <For each={rows()}>
         {(row) => (
-          <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
+          <div class="at-dag-row">
             <For each={row[1]}>
               {(task) => (
                 <div
+                  class="at-panel-card at-dag-card"
                   title={`${task.subject}${task.output ? `\n${task.output.slice(0, 400)}` : ""}`}
-                  style={{ "min-width": "150px", "max-width": "240px", padding: "6px 8px", "border-radius": "8px", border: `1px solid ${statusBorder(task.status)}`, background: statusBg(task.status) }}
+                  style={{ "border-inline-start-color": statusBorder(task.status) }}
                 >
                   <div class="at-mono" style={{ color: "var(--at-text-faint)" }}>
                     {task.id}
@@ -173,19 +181,18 @@ export function DagView(props: { team: TeamView }) {
 
 export function MailView_(props: { messages: { id: string; from: string; to: string; content: string; ts: number; readAt?: number }[]; t: T }) {
   return (
-    <div style={{ display: "flex", "flex-direction": "column", gap: "6px", padding: "8px", "font-size": "12px" }}>
-      <div style={{ color: "var(--at-text-muted)" }}>{props.t("mail.latest")}</div>
+    <div class="at-stack">
       <Show when={props.messages.length === 0}>
-        <div style={{ color: "var(--at-text-muted)" }}>{props.t("mail.empty")}</div>
+        <div class="at-panel-card at-panel-message">{props.t("mail.empty")}</div>
       </Show>
       <For each={props.messages.slice().reverse().slice(0, 60)}>
         {(message) => (
-          <div style={{ padding: "6px 8px", "border-radius": "8px", background: message.readAt ? "transparent" : statusBg("claimed"), border: `1px solid ${message.readAt ? "var(--at-border)" : statusBorder("claimed")}` }}>
+          <article class="at-panel-card at-mail-card" data-unread={message.readAt ? undefined : "true"}>
             <div style={{ color: "var(--at-text-muted)", "font-size": "10px" }}>
               {message.from} → {message.to} · {new Date(message.ts).toLocaleTimeString()}
             </div>
             <div style={{ "white-space": "pre-wrap" }}>{message.content.slice(0, 600)}</div>
-          </div>
+          </article>
         )}
       </For>
     </div>

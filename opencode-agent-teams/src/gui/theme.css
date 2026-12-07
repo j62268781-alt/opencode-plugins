@@ -41,7 +41,130 @@
 
 /* Panel shell */
 .at-root {
+  --at-panel-card-bg: var(--v2-background-bg-base, #fff);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
   color: var(--at-text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.at-root[data-dark="true"] {
+  --at-panel-card-bg: var(--v2-background-bg-layer-01, #242424);
+}
+
+.at-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.at-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.at-panel-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--at-border);
+  border-radius: 10px;
+  background: var(--at-panel-card-bg);
+}
+
+.at-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+}
+
+.at-select {
+  flex: 1;
+  min-width: 90px;
+  max-width: 100%;
+  padding: 3px 6px;
+  background: var(--at-bg-row);
+  color: var(--at-text);
+  border-radius: 6px;
+}
+
+.at-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--at-bg-row);
+}
+
+.at-card-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.at-team-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--at-bg-row);
+  color: var(--at-text-muted);
+  font-size: 11px;
+}
+
+.at-section-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.at-panel-message {
+  color: var(--at-text-muted);
+}
+
+.at-member-row,
+.at-task-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.at-task-row {
+  align-items: baseline;
+}
+
+.at-member-row + .at-member-row,
+.at-task-row + .at-task-row {
+  border-top: 1px solid var(--at-border);
+}
+
+.at-task-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.at-dag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.at-dag-card {
+  flex: 1 1 145px;
+  border-inline-start-width: 3px;
+}
+
+.at-mail-card[data-unread="true"] {
+  border-inline-start: 3px solid var(--at-accent);
 }
 
 /* Buttons render like the app's neutral buttons */
@@ -70,7 +193,7 @@
   cursor: pointer;
 }
 
-.at-tab[data-active="true"] {
+.at-tab[aria-pressed="true"] {
   color: var(--at-accent);
   background: var(--at-accent-bg);
   font-weight: 700;
@@ -79,6 +202,7 @@
 /* Status pill */
 .at-pill {
   display: inline-block;
+  flex-shrink: 0;
   border-radius: 999px;
   padding: 1px 8px;
   font-size: 11px;

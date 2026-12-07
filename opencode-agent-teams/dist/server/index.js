@@ -18,9 +18,9 @@
 import { Plugin } from "@opencode/plugin";
 import { TeamsRpc } from "../shared/rpc.js";
 import { resolveConfig } from "./config.js";
-import { listTeams, readMailbox, readTeam, findTeamByCaptain, workspaceOf, writeTeam } from "./state.js";
-import { buildTools, MEMBER_TOOL_NAMES } from "./tools.js";
-import { ensureLeaderAgent, isMemberSession, resolveMemberAgent, spawnMember } from "./members.js";
+import { listTeams, readMailbox, readTeam, findTeamByCaptain, workspaceOf } from "./state.js";
+import { buildTools, MEMBER_TOOL_NAMES, startTeam } from "./tools.js";
+import { ensureLeaderAgent, isMemberSession, resolveMemberAgent } from "./members.js";
 import { hydrate, subscribeBus } from "./events.js";
 import { kickTeam, kickMember } from "./scheduler.js";
 import { captainProtocol } from "../shared/protocol.js";
@@ -77,7 +77,7 @@ export default Plugin.define({
         });
         // --- context hook: role tool filter + captain protocol ----------------------
         const protocolText = captainProtocol(options.stateDir);
-        const entryText = `${protocolText}\n\nYou have no team yet. When the user gives you a goal, start with agent_teams_create (two-phase draft) and present the plan for approval.`;
+        const entryText = `${protocolText}\n\nYou have no team yet. When the user gives you a goal, create the team and assign its work right away with agent_teams_create (approval=automatic).`;
         const stripTeamTools = (tools, keep) => {
             for (const name of Object.keys(tools)) {
                 if (name.startsWith("agent_teams_") && !keep.includes(name))
@@ -152,13 +152,15 @@ export default Plugin.define({
         // --- RPC surface for the Desktop panel -----------------------------------------
         try {
             const registered = await ctx.rpc.register(TeamsRpc, {
-                list: async () => ({
+                list: async (input) => ({
                     teams: (await listTeams(workspace))
-                        .filter((t) => !t.archivedAt)
+                        .filter((t) => !t.archivedAt || input.includeArchived === true)
+                        .sort((a, b) => Number(Boolean(a.archivedAt)) - Number(Boolean(b.archivedAt)) || (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt))
                         .map((t) => ({
                         id: t.id, name: t.name, description: t.description, captainSessionId: t.captainSessionId,
                         phase: t.phase, halted: t.halted === true, members: t.members.filter((m) => m.status !== "removed").length,
-                        tasks: t.tasks.length, done: t.tasks.filter((x) => x.status === "completed").length, updatedAt: t.updatedAt ?? Date.now(),
+                        active: !t.archivedAt && t.phase === "running" && !t.halted && t.tasks.some((task) => task.status === "claimed" || task.status === "in_progress"),
+                        tasks: t.tasks.length, done: t.tasks.filter((x) => x.status === "completed").length, updatedAt: t.updatedAt ?? t.createdAt,
                     })),
                 }),
                 state: async (input) => {
@@ -174,20 +176,12 @@ export default Plugin.define({
                     const team = await readTeam(workspace, teamId);
                     if (!team)
                         throw new Error(`no team ${teamId}`);
-                    if (team.phase === "staged") {
-                        team.phase = "running";
-                        team.planReviewState = undefined;
-                        team.approvedAt = Date.now();
-                        team.halted = false;
-                        await writeTeam(workspace, team);
-                        for (const member of team.members) {
-                            if (!member.id && member.status !== "removed")
-                                await spawnMember(rt, workspace, team, member);
-                        }
-                        await writeTeam(workspace, team);
-                    }
-                    void kickTeam(rt, workspace, team.id).catch(() => undefined);
-                    await rt.rpcEvents?.emit("changed", { teamId: team.id, kind: "approved" });
+                    if (team.archivedAt)
+                        throw new Error(`team ${teamId} is archived`);
+                    if (team.phase === "staged")
+                        await startTeam(rt, workspace, team);
+                    else
+                        void kickTeam(rt, workspace, team.id).catch(() => undefined);
                     return { ok: true };
                 },
             });
@@ -214,10 +208,10 @@ export default Plugin.define({
                     const goal = prompt.text?.trim() ?? "";
                     // With a leader agent configured, the command hands the session to the leader so it has the team tools.
                     if (options.leaderAgent !== "any") {
-                        await ctx.session.switchAgent({ sessionID, agent: options.leaderAgent }).catch((error) => rt.log(`switch to leader failed: ${String(error)}`));
+                        await ctx.session.switchAgent({ sessionID, agent: options.leaderAgent });
                     }
                     const text = goal
-                        ? `Use AgentTeams for this goal: ${goal}\nStart with agent_teams_create (two-phase draft), present the plan for approval, then run it.`
+                        ? `Use AgentTeams for this goal: ${goal}\nCreate the team with agent_teams_create (approval=automatic) and assign the work now; report the assignments when the plan is dispatched.`
                         : "Show the current AgentTeams state (agent_teams_status) and tell me what I can do next.";
                     await ctx.session.prompt({ sessionID, text, delivery: "steer" });
                 },

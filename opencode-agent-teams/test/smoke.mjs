@@ -10,8 +10,12 @@ const sessions = new Map();
 const prompts = [];
 const events = [];
 const tools = new Map();
+const commands = new Map();
+const agentSwitches = [];
 let seq = 0;
 let rpcHandlers;
+let switchError;
+let rejectAgentOnce = false;
 
 const registration = { dispose: async () => {} };
 const ctx = {
@@ -20,8 +24,15 @@ const ctx = {
   options: { installAgents: false },
   agent: { async get() { throw new Error("no such agent"); }, async reload() {} },
   session: {
-    async switchAgent() { return {}; },
-    async create(input) { const id = `s${++seq}`; sessions.set(id, { id, ...input }); return { id }; },
+    async switchAgent(input) {
+      if (switchError) throw switchError;
+      agentSwitches.push(input);
+      sessions.get(input.sessionID).agent = input.agent;
+    },
+    async create(input) {
+      if (rejectAgentOnce && input.agent) { rejectAgentOnce = false; throw new Error("unsupported agent binding"); }
+      const id = `s${++seq}`; sessions.set(id, { id, ...input }); return { id };
+    },
     async get({ sessionID }) { return sessions.get(sessionID); },
     async prompt(input) { prompts.push(input); return { messageID: `m${prompts.length}` }; },
     async interrupt() { return {}; },
@@ -31,7 +42,7 @@ const ctx = {
   tool: { async transform(cb) { cb({ add(tool) { tools.set(tool.name, tool); } }); return registration; }, async hook() { return registration; } },
   permission: { async hook() { return registration; } },
   rpc: { async register(_def, handlers) { rpcHandlers = handlers; return { events: { async emit(name, data) { events.push([name, data]); } } }; } },
-  command: { async transform() { return registration; } },
+  command: { async transform(cb) { cb({ add(command) { commands.set(command.name, command); } }); return registration; } },
 };
 
 const plugin = (await import("../dist/server/index.js")).default;
@@ -49,8 +60,19 @@ const memberSession = (name) => [...sessions.values()].find((s) => s.metadata?.[
 const assignmentsTo = (sessionID) => prompts.filter((p) => p.sessionID === sessionID && p.text?.startsWith("AgentTeams task assignment"));
 const rpcCtx = () => ({ signal: new AbortController().signal, error: {} });
 
+sessions.set("cap", { id: "cap", agent: "build" });
+const entry = commands.get("agent-teams");
+assert.ok(entry);
+switchError = new Error("leader unavailable");
+await assert.rejects(entry.execute({ sessionID: "cap", prompt: { text: "Build a login page" } }), /leader unavailable/);
+assert.equal(prompts.length, 0, "do not deliver the team goal when the agent switch fails");
+switchError = undefined;
+await entry.execute({ sessionID: "cap", prompt: { text: "Build a login page" } });
+assert.equal(sessions.get("cap").agent, "agent-teams-leader");
+assert.match(prompts[0].text, /Build a login page/);
+
 // 1. captain drafts a team (gate chain seeded) --------------------------------
-const created = await call("agent_teams_create", "cap", { name: "demo", description: "Build a login page", members: [{ name: "frontend" }, { name: "backend" }, { name: "reviewer" }] });
+const created = await call("agent_teams_create", "cap", { name: "demo", description: "Build a login page", members: [{ name: "frontend" }, { name: "backend" }, { name: "reviewer" }], approval: "required" });
 assert.equal(created.phase, "staged");
 assert.deepEqual(created.tasks.map((t) => t.kind), ["requirements", "implementation", "verification", "review", "integration"]);
 assert.equal(created.tasks[4].assignee, "captain");
@@ -62,10 +84,12 @@ await assert.rejects(call("agent_teams_create", "cap", { name: "other", descript
 await assert.rejects(call("agent_teams_claim_task", "stranger", { teamId: "demo", taskId: "t1" }), /does not participate/);
 
 // 2. approve spawns members and dispatches the first ready task -----------------
+rejectAgentOnce = true;
 const approved = await call("agent_teams_approve", "cap", {});
 assert.equal(approved.ok, true);
 assert.equal(approved.spawned.length, 3);
 assert.ok(approved.spawned.every((m) => m.sessionID));
+assert.equal(sessions.get(approved.spawned[0].sessionID).parentID, "cap", "agent fallback retains captain parent link");
 await tick();
 let state = await team();
 assert.equal(state.phase, "running");
@@ -74,6 +98,7 @@ assert.equal(state.tasks[0].assignee, "frontend");
 const frontend = memberSession("frontend");
 assert.equal(assignmentsTo(frontend).length, 1);
 assert.match(assignmentsTo(frontend)[0].text, /task_id: t1/);
+assert.equal((await rpcHandlers.list({}, rpcCtx())).teams[0].active, true);
 
 // stale attempt fencing
 await assert.rejects(call("agent_teams_update_task", frontend, { teamId: "demo", taskId: "t1", attemptId: "bogus", status: "in_progress" }), /stale attempt/);
@@ -147,6 +172,7 @@ assert.ok(prompts.some((p) => p.sessionID === "cap" && p.text?.includes("AgentTe
 const list = await rpcHandlers.list({}, rpcCtx());
 assert.equal(list.teams.length, 1);
 assert.equal(list.teams[0].done, 6);
+assert.equal(list.teams[0].active, false);
 const st = await rpcHandlers.state({ teamId: "demo" }, rpcCtx());
 assert.equal(st.team.tasks.filter((t) => t.status === "completed").length, 6);
 assert.equal(st.team.tasks.filter((t) => t.status === "failed").length, 1);
@@ -156,8 +182,16 @@ assert.ok(events.some(([name, data]) => name === "changed" && data.kind === "set
 const del = await call("agent_teams_delete", "cap", {});
 assert.equal(del.archived, true);
 assert.equal((await rpcHandlers.list({}, rpcCtx())).teams.length, 0);
+assert.equal(sessions.get("cap").agent, "agent-teams-leader");
+assert.deepEqual(agentSwitches, [{ sessionID: "cap", agent: "agent-teams-leader" }]);
 const again = await call("agent_teams_create", "cap", { name: "demo2", description: "next", members: [{ name: "a" }] });
-assert.equal(again.phase, "staged");
+assert.equal(again.phase, "running", "approval=automatic (the default) starts the team in the same call");
+assert.ok(again.members.every((m) => m.sessionID), "members spawned without a manual approve");
+assert.match(again.message, /created and running/);
+// the panel still sees a running team and the approve RPC is a no-op on it
+assert.equal((await rpcHandlers.list({}, rpcCtx())).teams[0].phase, "running");
+assert.equal((await rpcHandlers.approve({ teamId: "demo2" }, rpcCtx())).ok, true);
+await tick();
 
 await cleanup();
 await rm(ws, { recursive: true, force: true });

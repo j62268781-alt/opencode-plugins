@@ -1,6 +1,6 @@
 # opencode-agent-teams
 
-**dsh-agent-teams 的 OpenCode Desktop 复刻版**：队长会话领导一组持久成员会话，共享一张带依赖的任务 DAG，成员经持久邮箱互发消息，空闲边驱动自动派工，质量门禁（需求→实现→验证→审查→集成）失败自动进入修复回环。桌面端提供侧栏活动面板、会话内团队卡片和标题栏进度环。
+**dsh-agent-teams 的 OpenCode Desktop 移植版**。队长会话领导一组持久成员会话，共享一张带依赖的任务 DAG，成员通过持久邮箱互发消息，空闲时自动领取可执行的任务。质量门禁失败后自动派出修复任务并重跑验证。桌面端提供侧栏活动面板、会话内团队卡片和输入框上方的进度胶囊。
 
 > 一个 npm 包，两个部件：**server 部件**（引擎：14 个 `agent_teams_*` 工具 + 调度器 + 邮箱 + 落盘）和 **GUI 部件**（`./gui-experimental`，仅 Desktop 加载）。
 
@@ -14,7 +14,7 @@
 3. 重启 OpenCode Desktop，打开 **Settings → Extensions → Plugins**，确认 `agent-teams` 已开启（需要选中 app 自带 server）。首次加载时插件会把两个随包 agent 安装到 `~/.config/opencode/agent/`：`agent-teams-leader`（入口）和 `agent-teams-member`（成员）。
 4. 新建会话，在 agent 选择器里选 **agent-teams-leader**，把目标交给它；或在任意会话输入 `/agent-teams 给项目做一个登录页`（命令会把该会话切换到 leader）。
 
-队长会先产出**草案**（成员 + 任务 DAG），会话里出现一张 `👥 团队卡片`，侧栏「AgentTeams 团队」面板可看进度。点卡片或面板上的 **批准并执行**，成员会话被创建并自动开工；全部完成后队长汇总，`agent_teams_delete` 归档（历史保留在磁盘）。
+队长拿到目标后会直接建队并派工。`agent_teams_create` 默认使用 `approval=automatic`，会创建成员会话并立即派出可开工的任务。会话里会出现团队卡片，侧栏「智能团队」面板可查看进度。想先审计划再跑，可以传 `approval=required`，或把配置 `approval` 设为 `"required"`，再点卡片或面板上的 **批准并执行**。全部完成后由队长汇总并调用 `agent_teams_delete` 归档，历史保留在磁盘。
 
 ### 入口与可见性：leader agent
 
@@ -44,6 +44,7 @@
 | `installAgents` | true | 首次运行把随包 `agents/*.md` 安装到宿主 agent 目录（只写文件，不改 `opencode.json`） |
 | `memberMaxDepth` | 1 | 成员通过原生 subagent 再委派的深度；`0` = 禁止 |
 | `memberPermissions` | read/edit/shell allow | 成员会话创建时的权限规则 `{action, resource, effect}` |
+| `approval` | `automatic` | `agent_teams_create` 的默认审批模式：`automatic` = 建队即派工；`required` = 先出草案待用户批准（工具参数 `approval` 可按队覆盖） |
 | `qualityGates` | true | 队长未给任务时自动种入门禁链 |
 | `maxRepairAttempts` | 3 | 自动修复回环上限，超过置 `escalated` |
 | `coldRecoveryMs` | 120000 | 启动后允许自动轮换搁浅 attempt 的窗口 |
@@ -63,18 +64,24 @@ npm install
 npm run verify   # tsc --noEmit → 双部件构建 → 引擎冒烟测试（无模型、无宿主）
 ```
 
-`test/smoke.mjs` 用假宿主 ctx 跑完整链路：建队 → 批准 → 派工 → 需求/实现 → 验证失败 → 修复 + 重跑 → 审查 → 队长集成 → 邮箱 → RPC → 归档。
+`test/smoke.mjs` 用假宿主 ctx 跑完整链路：建队（`approval=required`）→ 批准 → 派工 → 需求/实现 → 验证失败 → 修复 + 重跑 → 审查 → 队长集成 → 邮箱 → RPC → 归档；末尾再用默认 `approval=automatic` 建第二队，断言同一次调用就进入 `running` 且成员已 spawn。
+
+`test/gui.mjs` 按宿主的加载方式执行 `dist/gui-experimental.cjs`，验证侧栏页签和入口、`ComposerPill` 的会话归属与动画状态、团队卡片审批的工作区、主题样式，以及 bundle 的共享模块依赖。
+
+从侧栏 `+` 菜单、命令面板或队长输入框上方的进度胶囊打开「智能团队」。页签可关闭。胶囊沿用宿主 Todo 的组件样式，有已领取或正在执行的任务时会显示动画。
+
+在 Desktop 验收时，可先从侧栏 `+` 菜单打开并关闭「智能团队」，再通过命令面板重新打开。建队后检查胶囊是否随任务状态变化，点击胶囊是否打开对应团队，以及团队、任务图和邮箱能否切换。
 
 ## 与 DSH 原版的差异（诚实账）
 
 | 项 | 原版 | 本版 |
 |---|---|---|
 | 成员载体 | continuable subagent | 持久子会话（`session.create` 带 `parentID` + metadata 标记），persona 放首条 prompt |
-| 前端 | React 浮层面板 | Solid 侧栏面板 + 会话卡片（```agent-teams 围栏渲染）+ header 进度环；一次只显示一页 |
+| 前端 | React 浮层面板 | Solid 侧栏面板、会话卡片（`agent-teams` 代码块）和输入框进度胶囊 |
 | 加载面 | 宿主全局 | GUI 仅 Desktop 加载；TUI/web/headless 只有工具 |
 | 邮件「已读」 | 步骤准入时标记 | 唤醒 prompt 被宿主接收时标记 |
 | 证据快照 | 全量 artifact 快照 + scope gaps | `changedPaths` 的 sha256 摘要 + 漂移提示 |
-| 皮肤 | React 自绘样式 | **`ctx.add(Style, css)` 注入主题桥**：`src/gui/theme.css` 把 `--at-*` 别名建在宿主 `--v2-*` design token 之上（token 名从宿主 Web UI 样式表实测枚举，22 个，含 state fg/bg/border × success/warning/danger/info、layer 背景、text base/muted/faint、alpha 阶梯），面板/卡片/进度环/状态徽章全部跟随用户深浅主题，硬编码色只作 token 缺失时的兜底 |
+| 皮肤 | React 自绘样式 | 面板与卡片使用宿主主题变量，胶囊使用宿主组件 |
 | profiles / tool policies | 757 行模板库 | 未移植；默认门禁链 + `memberPermissions` |
 | 多语言 | 宿主 locale 服务 | 内置 zh/en |
 | 冷恢复 | 进程未观测到 settle 即轮换 | 启动后 `coldRecoveryMs` 窗口内轮换 |
@@ -106,12 +113,12 @@ npm run verify   # tsc --noEmit → 双部件构建 → 引擎冒烟测试（无
 
 - [ ] Settings → Extensions → Plugins 能看到 `agent-teams`，无加载报错
 - [ ] agent 选择器里出现 `agent-teams-leader`（`~/.config/opencode/agent/` 下有两个随包 md）；选它说话即可带队；普通 build 会话里调用团队工具会被拒绝并提示 `/agent-teams`
-- [ ] 侧栏出现「AgentTeams 团队」页签；无团队时显示空态
-- [ ] `/agent-teams <目标>` 后会话里出现团队卡片，面板显示草案状态
-- [ ] 批准后 3 个成员会话出现在会话列表，标题为 `<成员名> — <队名>`
+- [ ] 从侧栏 `+` 菜单打开「智能团队」页签，无团队时显示空态
+- [ ] `/agent-teams <目标>` 后会话里出现团队卡片，面板显示派工进度
+- [ ] 建队后（`approval=automatic`）成员会话立刻出现在会话列表，标题为 `<成员名> — <队名>`；用 `approval=required` 时才需要先点「批准并执行」
 - [ ] 成员只看到 4 个成员工具（在成员会话里问它有哪些 agent_teams 工具）
 - [ ] 验证失败后自动出现修复任务与重跑任务，DAG 视图依赖指向正确
-- [ ] 标题栏出现进度环，全部完成后队长给出总结
+- [ ] 输入框上方出现进度胶囊，任务执行时图标有动画，全部任务完成后胶囊消失，侧栏仍可打开
 - [ ] `agent_teams_delete` 后同一会话可再建新队
 
 ## 状态目录

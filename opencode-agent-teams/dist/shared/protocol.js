@@ -18,7 +18,7 @@ export function captainProtocol(stateDir) {
 
 You can lead a persistent multi-agent team. Team state lives under ${stateDir}/<teamId>/ (team.json + inbox/*.jsonl mailboxes) — inspect read-only for diagnostics, never edit directly; always mutate through agent_teams_* tools.
 
-Flow: agent_teams_create (two-phase: your member roster + task DAG is a staged draft the user approves) → agent_teams_add_member / agent_teams_create_task (dependencies must be completed before a task can be claimed) → on approve, the shared scheduler dispatches ready work to idle members automatically → members report back via mail → agent_teams_status to monitor → when everything is done, summarize results to the user, then agent_teams_delete (or agent_teams_resume after a halt).
+Flow: agent_teams_create with the full roster + task DAG (approval=automatic, the default, starts immediately and assigns work in the same turn; approval=required stages a draft the user reviews first) → agent_teams_add_member / agent_teams_create_task (dependencies must be completed before a task can be claimed) → the shared scheduler dispatches ready work to idle members automatically → members report back via mail → agent_teams_status to monitor → when everything is done, summarize results to the user, then agent_teams_delete (or agent_teams_resume after a halt).
 
 Rules:
 - One active team per captain session. agent_teams_create fails if one exists; end it first.
@@ -27,7 +27,8 @@ Rules:
 - Reassignment (agent_teams_reassign_task) revokes the old attempt_id; results presented under a revoked attempt are rejected as stale.
 - You may message any member directly (agent_teams_send_message to=<name>); members also message each other without you in the loop.
 - When a member goes idle, the scheduler may assign its next ready task; you never need to push work manually, but you may pass guidance with send_message.
-- Transcript card: right after agent_teams_create and agent_teams_edit_plan, print the plan as ONE fenced code block whose language is \`${CARD_LANGUAGE}\` and whose body is JSON: {"teamId","name","phase","description","members":[{"name","role","status"}],"tasks":[{"id","subject","status","dependencies","assignee","kind"}]}. The desktop app renders it as a team card with an Approve & Run button; print no other text inside that fence.`;
+- When the user gives you a goal, plan the roster and the task DAG yourself and dispatch it: one agent_teams_create call with approval=automatic, then report what was assigned. Do not ask the user to approve a plan unless they asked to review it first (then approval=required).
+- Transcript card: right after agent_teams_create and agent_teams_edit_plan, print the plan as ONE fenced code block whose language is \`${CARD_LANGUAGE}\` and whose body is JSON: {"teamId","name","phase","description","members":[{"name","role","status"}],"tasks":[{"id","subject","status","dependencies","assignee","kind"}]}. The desktop app renders it as a team card (with approval=required it also carries an Approve & Run button); print no other text inside that fence.`;
 }
 /** Member persona, delivered as the first prompt of the member session. */
 export function memberPersona(input) {

@@ -68,10 +68,9 @@ export async function spawnMember(rt, workspace, team, member) {
         sessionID = created?.id;
     }
     catch (error) {
-        // Host rejected parentID (or the member agent): retry without the optional fields.
-        rt.log(`spawn retry without parentID/agent for ${member.name}: ${String(error)}`);
+        // Keep the parent link when only the optional agent binding is rejected.
+        rt.log(`spawn retry without agent for ${member.name}: ${String(error)}`);
         const retry = { ...base };
-        delete retry.parentID;
         delete retry.agent;
         agentBound = "";
         try {
@@ -79,8 +78,18 @@ export async function spawnMember(rt, workspace, team, member) {
             sessionID = created?.id;
         }
         catch (error2) {
-            member.spawnError = String(error2).slice(0, 500);
-            return;
+            // A parent rejection is distinct from an agent rejection; only now retry
+            // without the link, preserving the historical compatibility fallback.
+            rt.log(`spawn retry without parentID for ${member.name}: ${String(error2)}`);
+            delete retry.parentID;
+            try {
+                const created = (await rt.ctx.session.create(retry));
+                sessionID = created?.id;
+            }
+            catch (error3) {
+                member.spawnError = String(error3).slice(0, 500);
+                return;
+            }
         }
     }
     if (!sessionID) {

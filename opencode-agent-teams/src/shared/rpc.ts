@@ -13,6 +13,7 @@ export interface TeamSummary {
   captainSessionId: string;
   phase: "staged" | "running";
   halted?: boolean;
+  active?: boolean;
   members: number;
   tasks: number;
   done: number;
@@ -28,6 +29,7 @@ const teamSummaryShape = {
     captainSessionId: { type: "string" },
     phase: { type: "string" },
     halted: { type: "boolean" },
+    active: { type: "boolean" },
     members: { type: "number" },
     tasks: { type: "number" },
     done: { type: "number" },
@@ -47,8 +49,11 @@ const inputTeamId = {
 export const TeamsRpc = Rpc.define({
   id: "agent-teams",
   methods: {
-    /** All teams known to this location. */
-    list: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { teams: { type: "array", items: teamSummaryShape } }, required: ["teams"] } },
+    /** Teams known to this location, including archived records when requested. */
+    list: {
+      input: { type: "object", properties: { includeArchived: { type: "boolean" } }, additionalProperties: false },
+      output: { type: "object", properties: { teams: { type: "array", items: teamSummaryShape } }, required: ["teams"] },
+    },
     /** Full durable state of one team. */
     state: { input: inputTeamId, output: { type: "object", properties: { team: { type: "object" } }, required: ["team"] } },
     /** Recent mailbox traffic for one team (panel feed). */

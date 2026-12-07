@@ -16,7 +16,7 @@
     "build:server": "tsc -p tsconfig.emit.json",
     "build:gui": "vite build",
     "build": "npm run build:server && npm run build:gui",
-    "test": "node test/smoke.mjs",
+    "test": "node test/smoke.mjs && node test/gui.mjs",
     "verify": "npm run typecheck && npm run build && npm test"
   },
   "peerDependencies": {

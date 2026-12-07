@@ -24,6 +24,13 @@ export interface PluginConfig {
   memberMaxDepth: number;
   /** Permission rules applied to member sessions at creation. */
   memberPermissions?: { action: string; resource: string; effect: string }[];
+  /**
+   * Default approval mode for `agent_teams_create`. `automatic` = the leader assigns
+   * work in the same turn it plans (members spawn, the scheduler dispatches), which is
+   * what a user typing a goal expects. `required` = two-phase draft the user approves.
+   * The tool argument `approval` overrides this per team.
+   */
+  approval: "required" | "automatic";
   /** Auto quality-gate chain when the captain provides no explicit tasks. */
   qualityGates: boolean;
   /** Max auto repair attempts before escalation. */
@@ -48,6 +55,7 @@ export function resolveConfig(raw: Record<string, unknown> | undefined): PluginC
     memberPermissions: Array.isArray(r["memberPermissions"])
       ? (r["memberPermissions"] as { action: string; resource: string; effect: string }[])
       : undefined,
+    approval: r["approval"] === "required" ? "required" : r["approval"] === "automatic" ? "automatic" : (bool(r["requireApproval"], false) ? "required" : "automatic"),
     qualityGates: bool(r["qualityGates"], true),
     maxRepairAttempts: num(r["maxRepairAttempts"], 3),
     coldRecoveryMs: num(r["coldRecoveryMs"], 120_000),

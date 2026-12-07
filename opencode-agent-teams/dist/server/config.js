@@ -17,6 +17,7 @@ export function resolveConfig(raw) {
         memberPermissions: Array.isArray(r["memberPermissions"])
             ? r["memberPermissions"]
             : undefined,
+        approval: r["approval"] === "required" ? "required" : r["approval"] === "automatic" ? "automatic" : (bool(r["requireApproval"], false) ? "required" : "automatic"),
         qualityGates: bool(r["qualityGates"], true),
         maxRepairAttempts: num(r["maxRepairAttempts"], 3),
         coldRecoveryMs: num(r["coldRecoveryMs"], 120_000),

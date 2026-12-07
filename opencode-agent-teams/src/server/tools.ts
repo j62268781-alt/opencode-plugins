@@ -98,6 +98,21 @@ async function applyTaskInput(rt: Rt, workspace: Workspace, team: TeamState, raw
   return task;
 }
 
+/** Flip a drafted team to running: spawn members, unlock the scheduler. Shared by create(automatic), approve and the panel RPC. */
+export async function startTeam(rt: Rt, workspace: Workspace, team: TeamState): Promise<void> {
+  team.phase = "running";
+  team.planReviewState = undefined;
+  team.approvedAt = Date.now();
+  team.halted = false;
+  await writeTeam(workspace, team);
+  for (const member of team.members) {
+    if (!member.id && member.status !== "removed") await spawnMember(rt, workspace, team, member);
+  }
+  await writeTeam(workspace, team);
+  void kickTeam(rt, workspace, team.id).catch(() => undefined);
+  await rt.rpcEvents?.emit("changed", { teamId: team.id, kind: "approved" });
+}
+
 async function settleTaskCompletion(rt: Rt, workspace: Workspace, team: TeamState, task: TeamTask, input: { status: TaskStatus; output?: string; verdict?: ReviewVerdict; findings?: ReviewFinding[] }): Promise<void> {
   const kind = taskKindOf(task);
   task.status = input.status;
@@ -166,12 +181,13 @@ export function buildTools(rt: Rt, workspace: Workspace): ToolDef[] {
   // -- captain: create -------------------------------------------------------
   tools.push({
     name: "agent_teams_create",
-    description: "Create a team and become its captain. Produces a staged draft (members + task DAG) the user approves before any work starts. One active team per captain session.",
+    description: "Create a team and become its captain, then assign work: call this once with the full roster and task DAG. approval=automatic (default) starts immediately — members spawn and the scheduler hands out ready tasks. approval=required leaves a staged draft for the user to review and approve first. One active team per captain session.",
     input: {
       type: "object",
       properties: {
         name: { type: "string", description: "Team name" },
         description: { type: "string", description: "Team goal / purpose" },
+        approval: { type: "string", enum: ["automatic", "required"], description: "automatic (default): start and dispatch in this turn; required: stage the plan for user review" },
         members: { type: "array", items: { type: "object", properties: { name: { type: "string" }, role: { type: "string" }, model: { type: "string" }, executionPrompt: { type: "string" } }, required: ["name"] } },
         tasks: { type: "array", items: { type: "object", properties: { id: { type: "string" }, subject: { type: "string" }, description: { type: "string" }, dependencies: { type: "array", items: { type: "string" } }, assignee: { type: "string" }, kind: { type: "string" }, objective: { type: "string" }, inScope: { type: "array", items: { type: "string" } }, acceptance: { type: "array", items: { type: "string" } }, verify: { type: "array", items: { type: "string" } } }, required: ["subject"] } },
         withQualityGates: { type: "boolean", description: "Seed the default gate chain when no explicit tasks are given (default true)" },
@@ -233,12 +249,24 @@ export function buildTools(rt: Rt, workspace: Workspace): ToolDef[] {
       }
       await writeTeam(workspace, team);
       await rt.rpcEvents?.emit("changed", { teamId, kind: "created" });
+      const approval = input["approval"] === "required" ? "required" : input["approval"] === "automatic" ? "automatic" : rt.options.approval;
+      const plan = team.tasks.map((t) => ({ id: t.id, subject: t.subject, dependencies: t.dependencies, assignee: t.assignee, kind: t.kind }));
+      if (approval === "required") {
+        return {
+          teamId,
+          phase: team.phase,
+          message: "Team draft created (staged). Present the plan to the user for approval; run agent_teams_approve after the user confirms. The panel can also approve.",
+          members: team.members.map((m) => ({ name: m.name, role: m.role, model: m.model })),
+          tasks: plan,
+        };
+      }
+      await startTeam(rt, workspace, team);
       return {
         teamId,
         phase: team.phase,
-        message: "Team draft created (staged). Present the plan to the user for approval; run agent_teams_approve after the user confirms. The panel can also approve.",
-        members: team.members.map((m) => ({ name: m.name, role: m.role, model: m.model })),
-        tasks: team.tasks.map((t) => ({ id: t.id, subject: t.subject, dependencies: t.dependencies, assignee: t.assignee, kind: t.kind })),
+        message: "Team created and running: members are spawned and the scheduler dispatches ready tasks to idle members. Monitor with agent_teams_status; do not approve again or recreate the roster.",
+        members: team.members.map((m) => ({ name: m.name, role: m.role, model: m.model, sessionID: m.id, spawnError: m.spawnError })),
+        tasks: plan,
       };
     },
   });
@@ -252,19 +280,7 @@ export function buildTools(rt: Rt, workspace: Workspace): ToolDef[] {
       if (!context.sessionID) fail("no session context");
       const team = await requireCaptainTeam(rt, workspace, context.sessionID, input["teamId"] as string | undefined);
       if (team.phase === "running") return { ok: true, message: "team already running" };
-      team.phase = "running";
-      team.planReviewState = undefined;
-      team.approvedAt = Date.now();
-      team.halted = false;
-      await writeTeam(workspace, team);
-      for (const member of team.members) {
-        if (!member.id && member.status !== "removed") {
-          await spawnMember(rt, workspace, team, member);
-        }
-      }
-      await writeTeam(workspace, team);
-      void kickTeam(rt, workspace, team.id).catch(() => undefined);
-      await rt.rpcEvents?.emit("changed", { teamId: team.id, kind: "approved" });
+      await startTeam(rt, workspace, team);
       return {
         ok: true,
         message: "Team approved. The scheduler dispatches ready tasks to idle members automatically; monitor with agent_teams_status.",
