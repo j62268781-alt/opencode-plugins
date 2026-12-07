@@ -184,12 +184,69 @@ The old top-level keys (`reviewModel`, `fastModel`, `reviewTimeoutMs`, `reviewCo
 `reviewer.guardian`. Run
 `opencode api get '/api/model?types=decision'` to list the System One models available on the server.
 
+### Denial log and retry
+
+The log answers one question with data instead of guesswork: which commands keep costing you a
+review or an approval, and which are safe enough to add to `autoMode.trusted`? It is **off by
+default**, because it records command lines; turn it on while you evaluate:
+
+```jsonc
+"log": { "enabled": true, "includeAllowed": true }
+```
+
+- The sidecar is `$XDG_DATA_HOME/opencode/permission-mode/decisions.jsonl`
+  (`~/.local/share/…` when unset), created `0600` in a `0700` directory. It rotates to `.1` at
+  16 MB, keeping one previous generation, and a failing disk never changes a decision.
+- One JSON object per line. `type: "decision"` records `id`, `ts`, `sessionID`, `action`,
+  `commands`, `outcome` (`allow` / `ask` / `deny` / `unavailable`), `gate`, `reason`, `mode`,
+  `agent`, `source` (`deterministic` / `reviewer` / `fallback` / `user`), the reviewer
+  `{ stage, verdict, model }` when a model decided, and `directory`.
+  `type: "reply"` records your answer (`once` / `always` / `reject`) against the `decisionID` it
+  answered.
+- Only non-allow outcomes are written unless `log.includeAllowed` is on. `unavailable` means the
+  reviewer failed or timed out, not that the action was judged.
+- `gate` names the branch that decided the call: `concrete-allow-rule`, `edit-inside`, `read-only`,
+  `routine`, `configured-rule`, `trusted`, `plain-shell`, `outside-write`, `destructive`,
+  `reviewer`, `fallback` (denial counters), `review-unavailable`, `user-retry`, `other`.
+
+Read it without leaving the terminal:
+
+```bash
+# newest last
+opencode api post /api/rpc/permission-mode/recent --data '{"input":{"limit":50,"denialsOnly":true}}'
+# grouped by command prefix, with the candidates for autoMode.trusted
+opencode api post /api/rpc/permission-mode/stats --data '{"input":{}}'
+```
+
+`stats.candidates` lists commands that were asked at least once, approved at least once, and never
+denied — the shortlist for `autoMode.trusted`. `npm install` standing there means the installs you
+approved can skip the reviewer; a command with any `deny` never appears.
+
+Approve a logged decision for the rest of the session:
+
+```bash
+opencode api post /api/rpc/permission-mode/allowRetry \
+  --data '{"input":{"sessionID":"ses_…","id":"<decision id>"}}'
+```
+
+The exact commands become trusted for that session (the `always` reply and this call share one
+list), so a retry no longer asks — including lines a trusted prefix cannot express, such as a
+redirect or a pipeline, which are matched against the whole command. The approval is written to the
+session metadata (`capsule.permissionMode.approved`), so it survives a reload and a resume and is
+visible to every plugin instance; switching the mode clears it. The retry itself is logged with
+`gate: "user-retry"`, `source: "user"`.
+
+A destructive hard block (`gate: "destructive"`) and a `forbid` rule (`gate: "configured-rule"`)
+are guards rather than reviews: `allowRetry` returns an empty `commands` list for them and the retry
+stays blocked.
+
 ### Compared with pi-auto-permissions
 
-Adopted from `pi-auto-permissions`: the trusted-infrastructure/`autoMode` configuration with the four
-prose lists and explicit precedence. The classifier policy already covers the same high-level deny
-categories (destructive git/IaC, credential access, exfiltration, persistence, unauthorized
-publish/deploy).
+Adopted from `pi-auto-permissions`: the trusted-infrastructure/`autoMode` configuration with the
+four prose lists and explicit precedence, plus the denial sidecar (JSONL, `0600`, rotated, one
+generation) and the allow-on-retry flow that writes approvals back to the session. The classifier
+policy already covers the same high-level deny categories (destructive git/IaC, credential access,
+exfiltration, persistence, unauthorized publish/deploy).
 
 Not adopted:
 
@@ -222,6 +279,7 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 - `src/destructive.ts` — deterministic block/ask for destructive commands
 - `src/allow.ts` — concrete allow-rule matching and broad-rule rejection
 - `src/tracking.ts` — denial counters and the reasons a call is handed to the user
+- `src/log.ts` — the denial sidecar, retry approvals and decision statistics
 - `src/prompts.ts` — reviewer policy text and the stage suffixes
 - `src/reviewer.ts` — bounded context, action projection, redaction, two-stage settings, stage-2 reason parsing, System One detection
 - `src/gui.tsx` — Desktop session-header selector
@@ -229,38 +287,60 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 
 ## Config
 
-Add to global `~/.config/opencode/opencode.json`:
+Add to the global `~/.config/opencode/opencode.jsonc` (V2 reads the same file). Every key is shown
+here; drop the ones you do not want, they fall back to the defaults in the table below.
 
 ```jsonc
 "plugins": [
   {
-    "package": "D:/项目/opencode-plugins/opencode-permission-mode",
+    "package": "/absolute/path/to/opencode-permission-mode",
     "options": {
+      "debug": false,
+      "defaultMode": "auto",
+      "log": {
+        "enabled": true,
+        "includeAllowed": true,
+        "path": "~/.local/share/opencode/permission-mode/decisions.jsonl",
+        "maxBytes": 16777216,
+        "ringSize": 200
+      },
       "autoMode": {
+        "policy": "balanced",
         "hints": {
           "allow": ["push to origin feature branches"],
           "softDeny": ["force push"],
           "hardDeny": ["disable git hooks"]
         },
         "environment": ["registry.npmjs.org"],
+        "trusted": ["npm test"],
+        "rules": [{ "prefix": ["git", "push"], "decision": "prompt-user" }],
         "classifyAllShell": false,
+        "allowRoutine": true,
+        "safeDelete": [],
+        "limits": {
+          "maxConsecutiveBlock": 3,
+          "maxConsecutiveUnavailable": 2,
+          "maxTotalDenials": 20
+        },
         "classifier": { "timeouts": { "stage1Ms": 10000, "stage2Ms": 30000 } }
       },
       "reviewer": {
-        "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>", "reasoningEffort": "low" },
         "stage1": { "provider": "opencode", "id": "jev-1.13" },
-        "contextTurns": 5
+        "stage2": { "provider": "<provider-id>", "id": "<chat-model-id>", "reasoningEffort": "low" },
+        "contextTurns": 5,
+        "hints": "Prefer explicit staging-only operations."
       }
     }
   }
 ]
 ```
 
-The limits are fixed, as in Qwen: 3 consecutive blocks, 2 consecutive unavailable answers, and 20
-denials per session; no option changes them. MCP tools (`magpie_*`, `mcp_*`,
-`<server>__<tool>`) and `execute` are always allowed, as is every other non-shell action except a
-protected write. Omitting an option falls back to the built-in defaults. Put these options only in the global
-config — a repository must not be able to widen them.
+The denial counters default to Qwen's numbers — 3 consecutive blocks, 2 consecutive unavailable
+answers, 20 denials per session — and `autoMode.limits` moves them (consecutive limits 1–50, total
+1–500). MCP tools (`magpie_*`, `mcp_*`, `<server>__<tool>`) and `execute` are always allowed, as is
+every other non-shell action except a protected write. Omitting an option falls back to the
+built-in defaults. Put these options only in the global config — a repository must not be able to
+widen them. A new session starts in `defaultMode` when nothing was stored for it.
 
 ### Every option
 
@@ -282,6 +362,15 @@ config — a repository must not be able to widen them.
 | `autoMode.classifyAllShell` | boolean | `false` | Send every shell command to the reviewer, read-only ones included. |
 | `autoMode.classifier.timeouts.stage1Ms` | ms or `"10s"`, ≥ 100 | `10000` | Stage-1 deadline. |
 | `autoMode.classifier.timeouts.stage2Ms` | ms or `"30s"`, ≥ 100 | `30000` | Stage-2 deadline. |
+| `autoMode.limits.maxConsecutiveBlock` | number 1–50 | `3` | Consecutive blocks before every later call is handed to you. |
+| `autoMode.limits.maxConsecutiveUnavailable` | number 1–50 | `2` | Consecutive reviewer failures before every later call is handed to you. |
+| `autoMode.limits.maxTotalDenials` | number 1–500 | `20` | Denials per session before every later call is handed to you. |
+| `defaultMode` | `auto \| full` | `auto` | Mode for a session with nothing stored yet. |
+| `log.enabled` | boolean | `false` | Write the denial sidecar. Off by default: it records command lines. |
+| `log.includeAllowed` | boolean | `false` | Also write decisions that were allowed, not only ask/deny/unavailable. |
+| `log.path` | string | `$XDG_DATA_HOME/opencode/permission-mode/decisions.jsonl` | Where the sidecar lives; `~` is expanded. |
+| `log.maxBytes` | number | `16777216` (16 MB) | Size at which the sidecar rotates to `.1` (one generation kept). |
+| `log.ringSize` | number 1–5000 | `200` | Decisions kept in memory for `recent`/`stats` when the file is off. |
 | `debug` | boolean | `false` | Write the decision path to the server log with a `[permission-mode]` prefix. |
 
 Each hint entry is capped at 200 characters and each list at 50 entries (`environment` at 20);

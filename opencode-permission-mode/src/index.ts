@@ -10,6 +10,16 @@ import { destructiveGuard } from "./destructive.js"
 import { insideWorkspace, isProtectedWrite, resolve } from "./paths.js"
 import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace, writesProtectedPath } from "./shell.js"
 import {
+  decisionEntry,
+  DecisionLog,
+  logSettings,
+  normalizeCommand,
+  replyEntry,
+  type DecisionGate,
+  type DecisionOutcome,
+  type DecisionSource,
+} from "./log.js"
+import {
   DENIAL_GUIDANCE,
   consumePendingRetry,
   fallbackMessage,
@@ -47,6 +57,9 @@ type Context = Plugin.Context
 
 const MODE_KEY = "permission/default-mode"
 const META_KEY = "capsule.permissionMode"
+/** Commands the user approved with "always" or by retrying, so a resumed session keeps them. */
+const APPROVED_KEY = "capsule.permissionMode.approved"
+const MAX_APPROVED = 50
 
 function safe(value: unknown): string {
   try {
@@ -78,13 +91,25 @@ export default Plugin.define({
       if (debug) console.error(`[permission-mode] ${message}${data === undefined ? "" : ` ${safe(data)}`}`)
     }
 
+    // The decision log and its retry list. Off by default; the user turns it on to
+    // collect the data that decides which commands are worth trusting.
+    const log = new DecisionLog(logSettings(ctx.options))
+    const configuredDefault = ModeSchema.safeParse(
+      (ctx.options as Record<string, unknown> | undefined)?.defaultMode,
+    )
+
     const modes = new Map<string, PermissionMode>()
     const denial = new Map<string, DenialState>()
     const reviewBackends = new Map<string, ReviewRoute>()
-    /** Commands approved with "always" in this session, as prefixes. */
+    /** Commands approved with "always" or by retry in this session, as prefixes. */
     const approved = new Map<string, string[][]>()
-    /** The resources of the last call handed to the user, awaiting their reply. */
-    const pendingAsk = new Map<string, readonly string[]>()
+    /**
+     * The same approvals for commands a prefix cannot express (`2>/dev/null`, `a | b`).
+     * They are matched against the whole command line, never as a prefix.
+     */
+    const exactApproved = new Map<string, Set<string>>()
+    /** The call handed to the user, awaiting their reply, and its log entry. */
+    const pendingAsk = new Map<string, { resources: readonly string[]; entryID: string; action: string }>()
 
     let emit:
       | ((name: "changed", data: { sessionID: string; mode: PermissionMode }) => Promise<void>)
@@ -93,7 +118,8 @@ export default Plugin.define({
     const defaultMode = async (): Promise<PermissionMode> => {
       const stored = await ctx.storage.get(MODE_KEY)
       const parsed = ModeSchema.safeParse(stored)
-      return parsed.success ? parsed.data : "auto"
+      if (parsed.success) return parsed.data
+      return configuredDefault.success ? configuredDefault.data : "auto"
     }
 
     /** The mode's rules, with the session's agent rules kept in force, written to the session. */
@@ -109,12 +135,76 @@ export default Plugin.define({
       await emit?.("changed", { sessionID, mode })
     }
 
+    /**
+     * The approvals stored on the session, read fresh on every call.
+     *
+     * The session record is the shared copy: another plugin instance (a reload, a
+     * second location) may have approved a retry, and a once-per-session cache
+     * would keep gating with the approvals it saw first.
+     */
+    const loadApproved = (
+      sessionID: string,
+      session: { metadata?: Readonly<Record<string, unknown>> } | undefined,
+    ) => {
+      const stored = session?.metadata?.[APPROVED_KEY]
+      if (!Array.isArray(stored)) return
+      const entries: string[][] = []
+      const exact = new Set<string>()
+      for (const value of stored) {
+        if (typeof value !== "string") continue
+        const entry = memoryEntry(value)
+        if (entry) entries.push(entry)
+        else exact.add(normalizeCommand(value))
+      }
+      if (entries.length > 0) approved.set(sessionID, entries.slice(-MAX_APPROVED))
+      else approved.delete(sessionID)
+      if (exact.size > 0) exactApproved.set(sessionID, exact)
+      else exactApproved.delete(sessionID)
+    }
+
+    const persistApproved = async (sessionID: string) => {
+      const session = await ctx.session.get({ sessionID }).catch(() => undefined)
+      if (!session) return
+      const commands = [
+        ...(approved.get(sessionID) ?? []).map((entry) => entry.join(" ")),
+        ...(exactApproved.get(sessionID) ?? []),
+      ].slice(-MAX_APPROVED)
+      await ctx.session.update({
+        sessionID,
+        metadata: { ...(session.metadata ?? {}), [APPROVED_KEY]: commands },
+      })
+    }
+
+    /** Record commands the user already approved, in this session and after a resume. */
+    const rememberApproved = async (sessionID: string, commands: readonly string[]) => {
+      const list = approved.get(sessionID) ?? []
+      const exact = exactApproved.get(sessionID) ?? new Set<string>()
+      for (const command of commands) {
+        const entry = memoryEntry(command)
+        if (entry) {
+          if (!list.some((known) => known.join(" ") === entry.join(" "))) list.push(entry)
+        } else {
+          exact.add(normalizeCommand(command))
+        }
+      }
+      approved.set(sessionID, list.slice(-MAX_APPROVED))
+      exactApproved.set(sessionID, exact)
+      await persistApproved(sessionID).catch(() => {})
+      trace("approved for this session", { commands })
+    }
+
+    /** True when the user approved this exact command line in this session. */
+    const isExactApproved = (sessionID: string, command: string) =>
+      exactApproved.get(sessionID)?.has(normalizeCommand(command)) === true
+
     /** Switching modes invalidates the denial history and remembered approvals. */
     const apply = async (sessionID: string, mode: PermissionMode) => {
       await writeRules(sessionID, mode)
       denial.delete(sessionID)
       approved.delete(sessionID)
+      exactApproved.delete(sessionID)
       pendingAsk.delete(sessionID)
+      await persistApproved(sessionID).catch(() => {})
     }
 
     /**
@@ -158,6 +248,48 @@ export default Plugin.define({
         await ctx.storage.set(MODE_KEY, mode)
         return mode
       },
+      recent: async ({ limit, denialsOnly }) => {
+        const records = log.recent(limit ?? 50)
+        const filtered = denialsOnly
+          ? records.filter((record) => record.type === "reply" || record.outcome !== "allow")
+          : records
+        return filtered as unknown as Record<string, unknown>[]
+      },
+      stats: async ({ limit }) => {
+        const stats = log.stats(limit ?? 5_000)
+        return {
+          total: stats.total,
+          outcomes: { ...stats.outcomes },
+          gates: { ...stats.gates },
+          commands: [...stats.commands],
+          candidates: [...stats.candidates],
+        }
+      },
+      allowRetry: async ({ sessionID, id, command }) => {
+        const entry = id ? log.find(id) : undefined
+        // A destructive hard block and a `forbid` rule are guards, not reviews: they
+        // are not approvable, so a retry of one stays blocked and approves nothing.
+        if (entry && entry.type === "decision" && entry.outcome === "deny" && (entry.gate === "destructive" || entry.gate === "configured-rule")) {
+          return { commands: [] }
+        }
+        const commands = entry ? [...entry.commands] : command ? [command] : []
+        if (commands.length === 0) return { commands: [] }
+        const mode = (await storedMode(sessionID)) ?? (await defaultMode())
+        await rememberApproved(sessionID, commands)
+        log.record(decisionEntry({
+          sessionID,
+          action: entry?.action ?? "shell",
+          commands,
+          outcome: "allow",
+          gate: "user-retry",
+          reason: entry ? `approved decision ${entry.id}` : "approved by the user",
+          mode,
+          agent: entry?.agent,
+          source: "user",
+          directory: ctx.location.directory,
+        }))
+        return { commands }
+      },
     })
     emit = registration.events.emit as typeof emit
 
@@ -177,26 +309,86 @@ export default Plugin.define({
       // A native deny or ask rule already decides this call; do not spend a review on it.
       if (event.effect !== "allow") return
 
-      const ask = (message: string) => {
+      /**
+       * One log line per decision. Best effort: the log never changes the decision,
+       * and only a non-allow outcome reaches the file unless `log.includeAllowed`.
+       */
+      const commit = (
+        outcome: DecisionOutcome,
+        gate: DecisionGate,
+        source: DecisionSource,
+        reason?: string,
+        reviewer?: Readonly<Record<string, unknown>>,
+      ) =>
+        decisionEntry({
+          sessionID,
+          action: event.action,
+          commands: resources,
+          outcome,
+          gate,
+          ...(reason ? { reason } : {}),
+          mode,
+          agent: event.agent,
+          source,
+          ...(reviewer ? { reviewer } : {}),
+          directory: root,
+        })
+
+      /** The call is handed to the user; the reply is logged against this entry. */
+      const ask = (
+        gate: DecisionGate,
+        message: string,
+        options: {
+          outcome?: DecisionOutcome
+          source?: DecisionSource
+          reason?: string
+          reviewer?: Readonly<Record<string, unknown>>
+        } = {},
+      ) => {
         event.effect = "ask"
         event.message = message
+        const entry = commit(options.outcome ?? "ask", gate, options.source ?? "deterministic", options.reason ?? message, options.reviewer)
+        log.record(entry)
         // Remember what was asked so an "always" reply can approve this exact command.
-        pendingAsk.set(sessionID, resources)
+        pendingAsk.set(sessionID, { resources, entryID: entry.id, action: event.action })
+      }
+      const deny = (
+        gate: DecisionGate,
+        message: string,
+        reason: string | undefined,
+        source: DecisionSource = "deterministic",
+        reviewer?: Readonly<Record<string, unknown>>,
+      ) => {
+        event.effect = "deny"
+        event.message = message
+        log.record(commit("deny", gate, source, reason, reviewer))
       }
       const state = () => denial.get(sessionID) ?? initialState()
-      const allow = (fingerprint: string) => {
+      const allow = (
+        fingerprint: string,
+        gate: DecisionGate,
+        source: DecisionSource = "deterministic",
+        reviewer?: Readonly<Record<string, unknown>>,
+      ) => {
         denial.set(sessionID, recordAllow(state(), fingerprint))
         event.effect = "allow"
+        log.record(commit("allow", gate, source, undefined, reviewer))
       }
       /** The call is handed to the user instead of spending a reviewer request. */
       const handOver = (reason: FallbackReason, next: DenialState, fingerprint: string, detail = "") => {
         denial.set(sessionID, next.pendingRetry === fingerprint ? consumePendingRetry(next) : next)
-        ask(fallbackMessage(reason, detail))
+        ask("fallback", fallbackMessage(reason, detail), { source: "fallback", reason })
       }
       const unavailable = (detail: string) => {
         denial.set(sessionID, recordUnavailable(state()))
-        ask(unavailableMessage(detail))
+        ask("review-unavailable", unavailableMessage(detail), { outcome: "unavailable", reason: detail })
       }
+      /** Which model said what, so the log explains a surprising reviewer verdict. */
+      const reviewerInfo = (stage: "session" | "stage1" | "stage2", verdict: "allow" | "deny", model: ReviewModel) => ({
+        stage,
+        verdict,
+        model: `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`,
+      })
       // The same action with the same arguments; retrying it exactly is how the agent asks for a review.
       const fingerprint = safe([event.action, resources, event.metadata ?? null])
       let cachedContext: ReviewContext | undefined
@@ -235,27 +427,29 @@ export default Plugin.define({
         !(isShell && reviewConfig.classifyAllShell)
       ) {
         trace("allow: concrete allow rule")
-        allow(fingerprint)
+        allow(fingerprint, "concrete-allow-rule")
         return
       }
 
       if (isEdit) {
         if (editTargets.some((target) => !insideWorkspace(root, target))) {
-          ask("Writing outside the workspace needs your approval")
+          ask("outside-write", "Writing outside the workspace needs your approval")
           return
         }
         if (!protectedEdit) {
           trace("allow: edit inside the workspace")
-          allow(fingerprint)
+          allow(fingerprint, "edit-inside")
           return
         }
         trace("review: protected write", { targets: editTargets })
         // A protected write falls through to the reviewer.
       } else if (isShell) {
+        // Approvals persisted by an earlier load or by a mode switch must be read once.
+        loadApproved(sessionID, session)
         // Read-only commands pass unless `classifyAllShell` forces them through.
         if (!reviewConfig.classifyAllShell && resources.length > 0 && resources.every(isReadOnlyCommand)) {
           trace("allow: read-only shell")
-          allow(fingerprint)
+          allow(fingerprint, "read-only")
           return
         }
         const guard = destructiveGuard(resources, (await getReviewContext()).latest, reviewConfig.safeDelete)
@@ -265,14 +459,13 @@ export default Plugin.define({
         const reviewDestructive = guard?.decision === "prompt"
         if (guard?.decision === "forbid") {
           const blocked = recordBlock(state(), fingerprint)
-          const reason = shouldFallback(blocked)
+          const reason = shouldFallback(blocked, undefined, reviewConfig.limits)
           if (reason) {
             handOver(reason, blocked, fingerprint, guard.message.split("\n")[0])
             return
           }
           denial.set(sessionID, blocked)
-          event.effect = "deny"
-          event.message = guard.message
+          deny("destructive", guard.message, guard.message)
           return
         }
         if (reviewDestructive) trace("review: destructive", { message: guard.message })
@@ -285,20 +478,28 @@ export default Plugin.define({
         }, undefined)
         if (ruleWorst?.decision === "forbid") {
           const blocked = recordBlock(state(), fingerprint)
-          const reason = shouldFallback(blocked)
+          const reason = shouldFallback(blocked, undefined, reviewConfig.limits)
           if (reason) {
             handOver(reason, blocked, fingerprint, ruleWorst.prefix)
             return
           }
           denial.set(sessionID, blocked)
-          event.effect = "deny"
-          event.message = `Blocked by a configured rule: "${ruleWorst.prefix}".`
+          deny("configured-rule", `Blocked by a configured rule: "${ruleWorst.prefix}".`, ruleWorst.prefix)
+          return
+        }
+        // An explicit approval from you — an "always" reply or allowRetry — covers
+        // exactly this command line, including redirects and pipelines a trusted
+        // prefix cannot express. A forbidden destructive action and a forbid rule
+        // are decided above and still win.
+        if (resources.length > 0 && resources.every((resource) => isExactApproved(sessionID, resource))) {
+          trace("allow: approved command", { resources })
+          allow(fingerprint, "trusted", "user")
           return
         }
         // A shell command that writes outside the workspace is a boundary write.
         const outsideWrite = resources.map((resource) => writesOutsideWorkspace(root, resource)).find(Boolean)
         if (outsideWrite) {
-          ask(`Writing outside the workspace needs your approval: ${outsideWrite}`)
+          ask("outside-write", `Writing outside the workspace needs your approval: ${outsideWrite}`, { reason: outsideWrite })
           return
         }
         const protectedShell =
@@ -315,16 +516,16 @@ export default Plugin.define({
           resources.every(isRoutineCommand)
         ) {
           trace("allow: routine test/build", { resources })
-          allow(fingerprint)
+          allow(fingerprint, "routine")
           return
         }
         if (ruleWorst?.decision === "prompt-user") {
-          ask(`A configured rule requires your approval: "${ruleWorst.prefix}".`)
+          ask("configured-rule", `A configured rule requires your approval: "${ruleWorst.prefix}".`, { reason: ruleWorst.prefix })
           return
         }
         if (ruleWorst?.decision === "allow" && !reviewConfig.classifyAllShell && !reviewDestructive && !protectedShell) {
           trace("allow: configured rule", { prefix: ruleWorst.prefix })
-          allow(fingerprint)
+          allow(fingerprint, "configured-rule")
           return
         }
         // A trusted command skips the reviewer, but never a guard: destructive
@@ -340,23 +541,23 @@ export default Plugin.define({
           )
         ) {
           trace("allow: trusted command", { resources })
-          allow(fingerprint)
+          allow(fingerprint, "trusted")
           return
         }
         if (!reviewConfig.classifyAllShell && !protectedShell && !reviewDestructive && !resources.some((resource) => runsUnknownScript(resource))) {
           trace("allow: shell without a script or protected write")
-          allow(fingerprint)
+          allow(fingerprint, "plain-shell")
           return
         }
         trace("review: shell", { protectedShell, resources })
         // A script, a protected write or classifyAllShell falls through to the reviewer.
       } else {
-        allow(fingerprint)
+        allow(fingerprint, "other")
         return
       }
 
       // Denial tracking may already have handed this exact call to the user.
-      const armed = shouldFallback(state(), fingerprint)
+      const armed = shouldFallback(state(), fingerprint, reviewConfig.limits)
       if (armed) {
         handOver(armed, state(), fingerprint)
         return
@@ -503,18 +704,23 @@ export default Plugin.define({
       const sameModel = (a: ReviewModel, b: ReviewModel) =>
         a.providerID === b.providerID && a.id === b.id && a.variant === b.variant
 
-      const denyWith = (reason: string) => {
+      const denyWith = (reason: string, reviewer?: Readonly<Record<string, unknown>>) => {
         const blocked = recordBlock(state(), fingerprint)
-        const fallback = shouldFallback(blocked)
+        const fallback = shouldFallback(blocked, undefined, reviewConfig.limits)
         if (fallback) {
           handOver(fallback, blocked, fingerprint, reason)
           return
         }
         denial.set(sessionID, blocked)
-        event.effect = "deny"
-        event.message = reason
-          ? `Blocked by auto mode policy: ${reason}\n${DENIAL_GUIDANCE}`
-          : `Blocked by auto mode policy.\n${DENIAL_GUIDANCE}`
+        deny(
+          "reviewer",
+          reason
+            ? `Blocked by auto mode policy: ${reason}\n${DENIAL_GUIDANCE}`
+            : `Blocked by auto mode policy.\n${DENIAL_GUIDANCE}`,
+          reason,
+          "reviewer",
+          reviewer,
+        )
       }
 
       /** The runtime has no API for this model (a decision model on a provider without one). */
@@ -555,10 +761,10 @@ export default Plugin.define({
               return
             }
             if (result.verdict === "allow") {
-              allow(fingerprint)
+              allow(fingerprint, "reviewer", "reviewer", reviewerInfo("session", "allow", sessionModel))
               return
             }
-            denyWith(result.reason)
+            denyWith(result.reason, reviewerInfo("session", "deny", sessionModel))
             return
           } catch (fallbackError) {
             unavailableFrom(fallbackError)
@@ -577,11 +783,11 @@ export default Plugin.define({
       }
       trace("reviewer verdict", { stage1: first })
       if (first === "allow") {
-        allow(fingerprint)
+        allow(fingerprint, "reviewer", "reviewer", reviewerInfo("stage1", "allow", stage1Model))
         return
       }
       if (!stage2Model) {
-        denyWith("A fast first pass flagged this action, and no review model is available.")
+        denyWith("A fast first pass flagged this action, and no review model is available.", reviewerInfo("stage1", "deny", stage1Model))
         return
       }
       try {
@@ -591,10 +797,10 @@ export default Plugin.define({
           return
         }
         if (second.verdict === "allow") {
-          allow(fingerprint)
+          allow(fingerprint, "reviewer", "reviewer", reviewerInfo("stage2", "allow", stage2Model))
           return
         }
-        denyWith(second.reason)
+        denyWith(second.reason, reviewerInfo("stage2", "deny", stage2Model))
       } catch (error) {
         unavailableFrom(error)
       }
@@ -611,23 +817,25 @@ export default Plugin.define({
             const repliedSession = event.data.sessionID
             const asked = pendingAsk.get(repliedSession)
             pendingAsk.delete(repliedSession)
-            // "always" remembers this exact command for the rest of the session.
-            if (event.data.reply === "always" && asked && asked.length > 0) {
-              const entries = asked.map((resource) => memoryEntry(resource))
-              const known = entries.filter((entry): entry is string[] => entry !== undefined)
-              if (known.length === entries.length) {
-                const list = approved.get(repliedSession) ?? []
-                for (const entry of known) {
-                  if (!list.some((existing) => existing.join(" ") === entry.join(" "))) list.push(entry)
-                }
-                approved.set(repliedSession, list.slice(-50))
-                trace("approved for this session", { commands: known.map((entry) => entry.join(" ")) })
-              }
+            if (asked) {
+              log.reply(replyEntry({
+                sessionID: repliedSession,
+                reply: event.data.reply,
+                decisionID: asked.entryID,
+                commands: asked.resources,
+                action: asked.action,
+                outcome: event.data.reply === "reject" ? "deny" : "allow",
+              }))
+            }
+            // "always" remembers these exact commands for the rest of the session, and
+            // after a resume, because the list is written to the session metadata.
+            if (event.data.reply === "always" && asked && asked.resources.length > 0) {
+              await rememberApproved(repliedSession, asked.resources)
             }
             // A rejection deliberately leaves the counters as they are.
             const current = denial.get(repliedSession)
             if (event.data.reply !== "reject" && current) {
-              denial.set(repliedSession, recordFallbackApprove(current))
+              denial.set(repliedSession, recordFallbackApprove(current, reviewConfig.limits))
             }
           } else if (event.type === "agent.updated") {
             // Agent rules come from config, which reloads live.

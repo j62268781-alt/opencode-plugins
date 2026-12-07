@@ -15,6 +15,7 @@
     "src/destructive.ts",
     "src/tracking.ts",
     "src/allow.ts",
-    "src/reviewer.ts"
+    "src/reviewer.ts",
+    "src/log.ts"
   ]
 }

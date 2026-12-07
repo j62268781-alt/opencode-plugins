@@ -1,3 +1,5 @@
+import { LIMITS, type Limits } from "./tracking.js"
+
 export interface ReviewModel {
   readonly id: string
   readonly providerID: string
@@ -34,6 +36,8 @@ export interface ReviewerSettings {
   readonly allowRoutine: boolean
   /** Extra directories whose forced deletion is routine, on top of the built-in set. */
   readonly safeDelete: readonly string[]
+  /** When the denial state hands every call to the user instead of the reviewer. */
+  readonly limits: Limits
 }
 
 export interface ReviewContext {
@@ -161,6 +165,19 @@ function boundedNumber(value: unknown, fallback: number, minimum: number, maximu
 }
 
 /**
+ * When the denial state starts handing calls straight to the user. The counters
+ * are bounded so a typo can neither disable the fallback nor trip it instantly.
+ */
+function reviewLimits(value: unknown): Limits {
+  if (!isRecord(value)) return LIMITS
+  return {
+    maxConsecutiveBlock: boundedNumber(value.maxConsecutiveBlock, LIMITS.maxConsecutiveBlock, 1, 50),
+    maxConsecutiveUnavailable: boundedNumber(value.maxConsecutiveUnavailable, LIMITS.maxConsecutiveUnavailable, 1, 50),
+    maxTotalDenials: boundedNumber(value.maxTotalDenials, LIMITS.maxTotalDenials, 1, 500),
+  }
+}
+
+/**
  * A review timeout in milliseconds. Numbers and strings such as "30s" or
  * "45000ms" are accepted. There is deliberately no upper clamp: the user chose
  * the value, and the default is 30 seconds.
@@ -256,6 +273,7 @@ export function reviewerSettings(options: unknown): ReviewerSettings {
     // On unless the user turns it off; a project script name is still checked.
     allowRoutine: autoMode?.allowRoutine !== false,
     safeDelete: safeDeleteNames(autoMode?.safeDelete),
+    limits: reviewLimits(autoMode?.limits),
   }
 }
 

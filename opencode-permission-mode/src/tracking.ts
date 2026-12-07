@@ -6,7 +6,13 @@
  * user. Block and unavailable counters cross-reset; totals are cumulative for
  * the session so alternating failures cannot avoid the cap.
  */
-export const LIMITS = { maxConsecutiveBlock: 3, maxConsecutiveUnavailable: 2, maxTotalDenials: 20 } as const
+export interface Limits {
+  readonly maxConsecutiveBlock: number
+  readonly maxConsecutiveUnavailable: number
+  readonly maxTotalDenials: number
+}
+
+export const LIMITS: Limits = { maxConsecutiveBlock: 3, maxConsecutiveUnavailable: 2, maxTotalDenials: 20 }
 
 export type FallbackReason = "classifier_blocked_retry" | "consecutive_block" | "consecutive_unavailable" | "total_denial"
 
@@ -21,7 +27,7 @@ export interface DenialState {
 
 export const initialState = (): DenialState => ({ consecutiveBlock: 0, consecutiveUnavailable: 0, totalBlock: 0, totalUnavailable: 0 })
 
-const atTotalCap = (state: DenialState) => state.totalBlock + state.totalUnavailable >= LIMITS.maxTotalDenials
+const atTotalCap = (state: DenialState, limits: Limits) => state.totalBlock + state.totalUnavailable >= limits.maxTotalDenials
 
 /** A successful decision. Resets both consecutive counters. */
 export function recordAllow(state: DenialState, fingerprint?: string): DenialState {
@@ -54,10 +60,10 @@ export function recordUnavailable(state: DenialState): DenialState {
 }
 
 /** Why a call skips the reviewer, or undefined when the reviewer may run. */
-export function shouldFallback(state: DenialState, fingerprint?: string, maxBlock: number = LIMITS.maxConsecutiveBlock): FallbackReason | undefined {
-  if (atTotalCap(state)) return "total_denial"
-  if (state.consecutiveBlock >= maxBlock) return "consecutive_block"
-  if (state.consecutiveUnavailable >= LIMITS.maxConsecutiveUnavailable) return "consecutive_unavailable"
+export function shouldFallback(state: DenialState, fingerprint?: string, limits: Limits = LIMITS): FallbackReason | undefined {
+  if (atTotalCap(state, limits)) return "total_denial"
+  if (state.consecutiveBlock >= limits.maxConsecutiveBlock) return "consecutive_block"
+  if (state.consecutiveUnavailable >= limits.maxConsecutiveUnavailable) return "consecutive_unavailable"
   if (fingerprint !== undefined && state.pendingRetry === fingerprint) return "classifier_blocked_retry"
   return undefined
 }
@@ -71,8 +77,8 @@ export function consumePendingRetry(state: DenialState): DenialState {
 }
 
 /** The user approved a call handed to them: the reviewer is engaged again. */
-export function recordFallbackApprove(state: DenialState): DenialState {
-  if (atTotalCap(state)) return initialState()
+export function recordFallbackApprove(state: DenialState, limits: Limits = LIMITS): DenialState {
+  if (atTotalCap(state, limits)) return initialState()
   if (state.consecutiveBlock === 0 && state.consecutiveUnavailable === 0) return state
   return { ...state, consecutiveBlock: 0, consecutiveUnavailable: 0 }
 }

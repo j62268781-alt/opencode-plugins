@@ -39,6 +39,7 @@ async function setup(mode = "auto", { decisions = [], texts = [], options = {}, 
     ],
   ])
   const calls = { decisions: [], text: [], requestOptions: [] }
+  const rpcHandlers = {}
   let hook
 
   const ctx = {
@@ -50,15 +51,24 @@ async function setup(mode = "auto", { decisions = [], texts = [], options = {}, 
       // A session the plugin adopts has no record yet.
       get: async ({ sessionID }) => sessions.get(sessionID) ?? { agent: agents[0]?.id, metadata: {} },
       update: async ({ sessionID, permissions, metadata }) => {
-        sessions.set(sessionID, { ...(sessions.get(sessionID) ?? {}), permissions, metadata })
+        // Patch semantics, like the real API: an omitted field is left alone.
+        const current = sessions.get(sessionID) ?? {}
+        sessions.set(sessionID, {
+          ...current,
+          ...(permissions === undefined ? {} : { permissions }),
+          ...(metadata === undefined ? {} : { metadata }),
+        })
       },
       context: async () => messages,
     },
     rpc: {
-      register: async () => ({
-        events: { emit: async () => {} },
-        dispose() {},
-      }),
+      register: async (_capsule, handlers) => {
+        Object.assign(rpcHandlers, handlers)
+        return {
+          events: { emit: async () => {} },
+          dispose() {},
+        }
+      },
     },
     permission: {
       hook: async (_domain, handler) => {
@@ -130,7 +140,7 @@ async function setup(mode = "auto", { decisions = [], texts = [], options = {}, 
 
   await plugin.setup(ctx)
   assert.ok(hook, "permission.evaluate hook was not registered")
-  return { hook, calls, sessions, push: (event) => void (queued.push(event), wake?.()) }
+  return { hook, calls, sessions, rpc: rpcHandlers, push: (event) => void (queued.push(event), wake?.()) }
 }
 
 function event(action, resources = ["*"], effect = "allow", metadata = {}) {
@@ -879,6 +889,101 @@ test("approving a handed-over call lets the reviewer run again", async () => {
   await settle()
   assert.equal(await reviewed(hook, calls, "shell", ["node d.js"]), "reviewer")
   assert.equal(calls.decisions.length, 3)
+})
+
+test("a denied call is logged, and approving it on retry puts it in the trusted list", async () => {
+  const { hook, calls, rpc } = await setup("auto", { decisions: ["deny", "deny"] })
+  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "deny")
+  assert.equal(calls.decisions.length, 2)
+
+  const denied = (await rpc.recent({})).findLast((record) => record.type === "decision")
+  assert.equal(denied.outcome, "deny")
+  assert.equal(denied.gate, "reviewer")
+  assert.deepEqual(denied.commands, [SCRIPT])
+  assert.equal(denied.reviewer.stage, "stage2")
+
+  const approved = await rpc.allowRetry({ sessionID: SESSION, id: denied.id })
+  assert.deepEqual(approved.commands, [SCRIPT])
+
+  // The exact command no longer reaches the reviewer.
+  assert.equal(await reviewed(hook, calls, "shell", [SCRIPT]), "allow")
+  assert.equal(calls.decisions.length, 2)
+
+  const retry = (await rpc.recent({})).findLast((record) => record.type === "decision" && record.gate === "user-retry")
+  assert.equal(retry.outcome, "allow")
+  assert.equal(retry.source, "user")
+  // The approval is written to the session, so a resumed session keeps it.
+  assert.deepEqual(
+    (await rpc.recent({})).filter((record) => record.gate === "user-retry").length,
+    1,
+  )
+})
+
+test("an outside write approved on retry no longer asks", async () => {
+  const { hook, rpc } = await setup("auto")
+  assert.equal((await outcome(hook, "shell", ["echo x > ../outside.txt"])).effect, "ask")
+  const decision = (await rpc.recent({})).findLast((record) => record.type === "decision")
+  assert.equal(decision.gate, "outside-write")
+
+  const approved = await rpc.allowRetry({ sessionID: SESSION, id: decision.id })
+  assert.deepEqual(approved.commands, ["echo x > ../outside.txt"])
+  assert.equal((await outcome(hook, "shell", ["echo x > ../outside.txt"])).effect, "allow")
+  // Only that command line; another outside write is a new decision.
+  assert.equal((await outcome(hook, "shell", ["echo x > ../other.txt"])).effect, "ask")
+})
+
+test("a destructive hard block is not approvable", async () => {
+  const { hook, rpc } = await setup("auto")
+  assert.equal((await outcome(hook, "shell", ["chmod 777 ."])).effect, "deny")
+  const decision = (await rpc.recent({})).findLast((record) => record.type === "decision")
+  assert.equal(decision.gate, "destructive")
+  assert.deepEqual((await rpc.allowRetry({ sessionID: SESSION, id: decision.id })).commands, [])
+  assert.equal((await outcome(hook, "shell", ["chmod 777 ."])).effect, "deny")
+})
+
+test("an approval survives a reload with the session", async () => {
+  const first = await setup("auto")
+  assert.equal((await outcome(first.hook, "shell", ["echo x > ../outside.txt"])).effect, "ask")
+  const decision = (await first.rpc.recent({})).findLast((record) => record.type === "decision")
+  await first.rpc.allowRetry({ sessionID: SESSION, id: decision.id })
+  const stored = first.sessions.get(SESSION)
+
+  // A second plugin instance reads the approval back from the session record.
+  const second = await setup("auto")
+  second.sessions.set(SESSION, { ...stored })
+  assert.equal((await outcome(second.hook, "shell", ["echo x > ../outside.txt"])).effect, "allow")
+})
+
+test("the user's answer is logged against the decision it answered", async () => {
+  const { hook, rpc, push } = await setup("auto")
+  const asked = await outcome(hook, "shell", ["echo x > ../outside.txt"])
+  assert.equal(asked.effect, "ask")
+  push({ type: "permission.replied", data: { sessionID: SESSION, requestID: "per_1", reply: "reject" } })
+  await settle()
+
+  const reply = (await rpc.recent({})).findLast((record) => record.type === "reply")
+  assert.equal(reply.reply, "reject")
+  assert.equal(reply.outcome, "deny")
+
+  const decision = (await rpc.recent({})).find((record) => record.type === "decision" && record.id === reply.decisionID)
+  assert.equal(decision.gate, "outside-write")
+  assert.equal(decision.outcome, "ask")
+})
+
+test("stats name the commands that were asked and approved, never denied", async () => {
+  const { hook, calls, rpc, push } = await setup("auto")
+  const asked = await outcome(hook, "shell", ["echo x > ../outside.txt"])
+  assert.equal(asked.effect, "ask")
+  push({ type: "permission.replied", data: { sessionID: SESSION, requestID: "per_1", reply: "always" } })
+  await settle()
+  assert.equal((await outcome(hook, "shell", [SCRIPT])).effect, "allow")
+
+  const stats = await rpc.stats({})
+  assert.equal(stats.outcomes.ask, 1)
+  const echo = stats.commands.find((command) => command.prefix === "echo x")
+  assert.equal(echo.ask, 1)
+  assert.equal(echo.approved, 1)
+  assert.deepEqual(stats.candidates.map((command) => command.prefix), ["echo x"])
 })
 
 test("a session keeps its agent's deny and ask rules", async () => {
