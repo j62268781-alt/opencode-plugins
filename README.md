@@ -6,7 +6,8 @@
 
 | 插件 | 用途 | 状态 |
 |---|---|---|
-| [`opencode-permission-mode`](./opencode-permission-mode/) | 在 OpenCode Desktop 标题栏和 CLI TUI 命令面板切换“自动审批”和“完全访问”；自动审批包含确定性快路径、风险审核和会话级拒绝保护。 | 维护中；28 项模拟 hook 测试通过。真实 Desktop 权限弹窗、TUI 交互与模型调用仍需集成验证。 |
+| [`opencode-permission-mode`](./opencode-permission-mode/) | 在 OpenCode Desktop 标题栏和 CLI TUI 命令面板切换“自动审批”和“完全访问”；自动审批包含确定性快路径、风险审核和会话级拒绝保护。 | 维护中；确定性快路径已覆盖 routine 检查脚本、`flutter`/`dart` 分析、`sqlite3 -readonly` 与可选的内联脚本只读判定。真实 Desktop 权限弹窗、TUI 交互与模型调用仍需集成验证。 |
+| [`opencode-agent-teams`](./opencode-agent-teams/) | AgentTeams：captain 带队的持久成员会话、依赖感知的任务 DAG、持久邮箱、质量门修复回路和活动面板。 | 维护中；首次加载会在 `~/.config/opencode/agent/` 安装 `team-leader` 与 `agent-teams-member`。 |
 
 ## 安装
 
