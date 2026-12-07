@@ -17,10 +17,10 @@
  */
 import { Plugin } from "@opencode/plugin";
 import { TeamsRpc } from "../shared/rpc.js";
-import { resolveConfig } from "./config.js";
+import { LEGACY_LEADER_AGENT, resolveConfig, SHIPPED_LEADER_AGENT } from "./config.js";
 import { listTeams, readMailbox, readTeam, findTeamByCaptain, workspaceOf } from "./state.js";
 import { buildTools, MEMBER_TOOL_NAMES, startTeam } from "./tools.js";
-import { ensureLeaderAgent, isMemberSession, resolveMemberAgent } from "./members.js";
+import { isMemberSession, resolveLeaderAgent, resolveMemberAgent } from "./members.js";
 import { hydrate, subscribeBus } from "./events.js";
 import { kickTeam, kickMember } from "./scheduler.js";
 import { captainProtocol } from "../shared/protocol.js";
@@ -59,10 +59,11 @@ export default Plugin.define({
         rt.memberAgentHint = bound.hint;
         rt.log(`member agent: ${bound.agent}${bound.hint ? ` (${bound.hint})` : ""}`);
         // Entry agent: sessions bound to it are the only non-captain sessions that see the captain tools.
-        if (options.leaderAgent !== "any") {
-            await ensureLeaderAgent(rt);
-            rt.log(`leader agent: ${options.leaderAgent}`);
-        }
+        const leaderAgent = await resolveLeaderAgent(rt);
+        const gatesLeader = leaderAgent !== "any";
+        const isLeader = (agent) => agent === leaderAgent || (leaderAgent === SHIPPED_LEADER_AGENT && agent === LEGACY_LEADER_AGENT);
+        if (gatesLeader)
+            rt.log(`leader agent: ${leaderAgent}`);
         // --- tools (results are returned as JSON content) ---------------------------
         const tools = buildTools(rt, workspace);
         await ctx.tool.transform((editor) => {
@@ -96,8 +97,8 @@ export default Plugin.define({
                 event.system.push({ type: "text", text: protocolText });
                 return;
             }
-            const gating = options.leaderAgent !== "any" && typeof event.agent === "string";
-            if (gating && event.agent !== options.leaderAgent) {
+            const gating = gatesLeader && typeof event.agent === "string";
+            if (gating && !isLeader(event.agent)) {
                 // Entry is the leader agent: other sessions do not see team tools at all.
                 stripTeamTools(event.tools, []);
                 return;
@@ -127,10 +128,10 @@ export default Plugin.define({
                         throw new Error("agent-teams: members only have the member tools (status/claim/update/send_message); report to the captain instead");
                     return;
                 }
-                if (options.leaderAgent !== "any" && event.agent !== options.leaderAgent) {
+                if (gatesLeader && !isLeader(event.agent)) {
                     const team = await findTeamByCaptain(workspace, event.sessionID);
                     if (!team)
-                        throw new Error(`agent-teams: team tools belong to the ${options.leaderAgent} agent or to a session that leads a team; run /agent-teams to hand this session to the leader`);
+                        throw new Error(`agent-teams: team tools belong to the ${leaderAgent} agent or to a session that leads a team; run /agent-teams to hand this session to the leader`);
                 }
                 return;
             }
@@ -207,8 +208,8 @@ export default Plugin.define({
                 async execute({ sessionID, prompt }) {
                     const goal = prompt.text?.trim() ?? "";
                     // With a leader agent configured, the command hands the session to the leader so it has the team tools.
-                    if (options.leaderAgent !== "any") {
-                        await ctx.session.switchAgent({ sessionID, agent: options.leaderAgent });
+                    if (gatesLeader) {
+                        await ctx.session.switchAgent({ sessionID, agent: leaderAgent });
                     }
                     const text = goal
                         ? `Use AgentTeams for this goal: ${goal}\nCreate the team with agent_teams_create (approval=automatic) and assign the work now; report the assignments when the plan is dispatched.`

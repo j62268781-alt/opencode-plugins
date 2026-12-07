@@ -11,8 +11,8 @@
    ```jsonc
    { "plugins": ["C:/Users/<you>/opencode-plugins/opencode-agent-teams"] }
    ```
-3. 重启 OpenCode Desktop，打开 **Settings → Extensions → Plugins**，确认 `agent-teams` 已开启（需要选中 app 自带 server）。首次加载时插件会把两个随包 agent 安装到 `~/.config/opencode/agent/`：`agent-teams-leader`（入口）和 `agent-teams-member`（成员）。
-4. 新建会话，在 agent 选择器里选 **agent-teams-leader**，把目标交给它；或在任意会话输入 `/agent-teams 给项目做一个登录页`（命令会把该会话切换到 leader）。
+3. 重启 OpenCode Desktop，打开 **Settings → Extensions → Plugins**，确认 `agent-teams` 已开启（需要选中 app 自带 server）。首次加载时插件会把两个随包 agent 安装到 `~/.config/opencode/agent/`：`team-leader`（入口）和 `agent-teams-member`（成员）。
+4. 新建会话，在 agent 选择器里选 **team-leader**，把目标交给它；或在任意会话输入 `/agent-teams 给项目做一个登录页`（命令会把该会话切换到 leader）。
 
 队长拿到目标后会直接建队并派工。`agent_teams_create` 默认使用 `approval=automatic`，会创建成员会话并立即派出可开工的任务。会话里会出现团队卡片，侧栏「智能团队」面板可查看进度。想先审计划再跑，可以传 `approval=required`，或把配置 `approval` 设为 `"required"`，再点卡片或面板上的 **批准并执行**。全部完成后由队长汇总并调用 `agent_teams_delete` 归档，历史保留在磁盘。
 
@@ -20,11 +20,13 @@
 
 | 角色 | 载体 | 团队工具可见性 |
 |---|---|---|
-| **leader（队长）** | `agent-teams-leader`（primary，随包安装，system prompt 带入口协议） | 全部 10 个队长工具 |
+| **leader（队长）** | `team-leader`（primary，随包安装，system prompt 带入口协议） | 全部 10 个队长工具 |
 | **成员** | `agent-teams-member`（subagent，随包安装，system prompt 带成员守则）；不在 agent 选择器里出现 | 仅 4 个成员工具 |
 | **其它会话** | 任意 agent | **无**——调用会被 `execute.before` 直接拒绝并提示 `/agent-teams`（2.4 的 Code Mode 经 `execute` 暴露工具，仅靠 context 过滤挡不住，所以用执行期硬边界） |
 
 想改回「任何会话都能带队」：`"leaderAgent": "any"`。想用自己的 leader：`"leaderAgent": "<你的 agent id>"`（插件只安装随包的那一个，自定义的由你维护）。
+
+升级后，`/agent-teams` 默认切换到 `team-leader`，原先绑定 `agent-teams-leader` 的会话仍可使用队长工具。显式配置 `"leaderAgent": "agent-teams-leader"` 时，若 OpenCode 仍有该定义，命令继续切换到旧 ID，否则切换到 `team-leader`。插件会保留已有定义和旧版安装的 Markdown 文件，因此升级后选择器里可能同时显示两个 ID。
 
 ## 配置（插件 options）
 
@@ -39,7 +41,7 @@
 | `stateDir` | `.agent-teams` | 团队状态目录（相对工作区；`team.json` + `inbox/*.jsonl`） |
 | `memberModel` | 成员 agent 默认 | 成员统一模型 `provider/model` |
 | `maxMembers` | 8 | 每队成员上限 |
-| `leaderAgent` | `agent-teams-leader` | 入口 agent；`"any"` = 任何会话都可带队（零配置模式） |
+| `leaderAgent` | `team-leader` | 入口 agent；`"any"` = 任何会话都可带队（零配置模式） |
 | `memberAgent` | 自动 | 成员会话绑定的 agent；空 = 自动安装并绑定随包的 `agent-teams-member` |
 | `installAgents` | true | 首次运行把随包 `agents/*.md` 安装到宿主 agent 目录（只写文件，不改 `opencode.json`） |
 | `memberMaxDepth` | 1 | 成员通过原生 subagent 再委派的深度；`0` = 禁止 |
@@ -112,7 +114,7 @@ npm run verify   # tsc --noEmit → 双部件构建 → 引擎冒烟测试（无
 ## 真机验收清单
 
 - [ ] Settings → Extensions → Plugins 能看到 `agent-teams`，无加载报错
-- [ ] agent 选择器里出现 `agent-teams-leader`（`~/.config/opencode/agent/` 下有两个随包 md）；选它说话即可带队；普通 build 会话里调用团队工具会被拒绝并提示 `/agent-teams`
+- [ ] agent 选择器里出现 `team-leader`；选它说话即可带队；普通 build 会话里调用团队工具会被拒绝并提示 `/agent-teams`
 - [ ] 从侧栏 `+` 菜单打开「智能团队」页签，无团队时显示空态
 - [ ] `/agent-teams <目标>` 后会话里出现团队卡片，面板显示派工进度
 - [ ] 建队后（`approval=automatic`）成员会话立刻出现在会话列表，标题为 `<成员名> — <队名>`；用 `approval=required` 时才需要先点「批准并执行」

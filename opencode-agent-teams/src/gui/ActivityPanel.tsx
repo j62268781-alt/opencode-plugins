@@ -39,7 +39,7 @@ export function Overview(props: { team: TeamView; t: T; onApprove(id: string): P
   const done = createMemo(() => props.team.tasks.filter((t) => t.status === "completed").length);
   const percent = createMemo(() => (props.team.tasks.length ? Math.round((done() / props.team.tasks.length) * 100) : 0));
   return (
-    <div class="at-stack">
+    <div class="at-stack at-overview">
       <section class="at-panel-card at-stack">
         <div class="at-card-heading">
           <strong>{props.team.name}</strong>

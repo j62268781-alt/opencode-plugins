@@ -1,6 +1,6 @@
 // Engine smoke test against the built server part with a fake host ctx (no model, no opencode).
 // Run: node test/smoke.mjs   (after `npm run build:server`)
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -12,6 +12,8 @@ const events = [];
 const tools = new Map();
 const commands = new Map();
 const agentSwitches = [];
+const sessionHooks = new Map();
+const toolHooks = new Map();
 let seq = 0;
 let rpcHandlers;
 let switchError;
@@ -36,10 +38,10 @@ const ctx = {
     async get({ sessionID }) { return sessions.get(sessionID); },
     async prompt(input) { prompts.push(input); return { messageID: `m${prompts.length}` }; },
     async interrupt() { return {}; },
-    async hook() { return registration; },
+    async hook(name, hook) { sessionHooks.set(name, hook); return registration; },
   },
   event: { subscribe() { return { [Symbol.asyncIterator]() { return { next: () => new Promise(() => {}) }; } }; } },
-  tool: { async transform(cb) { cb({ add(tool) { tools.set(tool.name, tool); } }); return registration; }, async hook() { return registration; } },
+  tool: { async transform(cb) { cb({ add(tool) { tools.set(tool.name, tool); } }); return registration; }, async hook(name, hook) { toolHooks.set(name, hook); return registration; } },
   permission: { async hook() { return registration; } },
   rpc: { async register(_def, handlers) { rpcHandlers = handlers; return { events: { async emit(name, data) { events.push([name, data]); } } }; } },
   command: { async transform(cb) { cb({ add(command) { commands.set(command.name, command); } }); return registration; } },
@@ -68,7 +70,7 @@ await assert.rejects(entry.execute({ sessionID: "cap", prompt: { text: "Build a 
 assert.equal(prompts.length, 0, "do not deliver the team goal when the agent switch fails");
 switchError = undefined;
 await entry.execute({ sessionID: "cap", prompt: { text: "Build a login page" } });
-assert.equal(sessions.get("cap").agent, "agent-teams-leader");
+assert.equal(sessions.get("cap").agent, "team-leader");
 assert.match(prompts[0].text, /Build a login page/);
 
 // 1. captain drafts a team (gate chain seeded) --------------------------------
@@ -182,8 +184,8 @@ assert.ok(events.some(([name, data]) => name === "changed" && data.kind === "set
 const del = await call("agent_teams_delete", "cap", {});
 assert.equal(del.archived, true);
 assert.equal((await rpcHandlers.list({}, rpcCtx())).teams.length, 0);
-assert.equal(sessions.get("cap").agent, "agent-teams-leader");
-assert.deepEqual(agentSwitches, [{ sessionID: "cap", agent: "agent-teams-leader" }]);
+assert.equal(sessions.get("cap").agent, "team-leader");
+assert.deepEqual(agentSwitches, [{ sessionID: "cap", agent: "team-leader" }]);
 const again = await call("agent_teams_create", "cap", { name: "demo2", description: "next", members: [{ name: "a" }] });
 assert.equal(again.phase, "running", "approval=automatic (the default) starts the team in the same call");
 assert.ok(again.members.every((m) => m.sessionID), "members spawned without a manual approve");
@@ -194,5 +196,94 @@ assert.equal((await rpcHandlers.approve({ teamId: "demo2" }, rpcCtx())).ok, true
 await tick();
 
 await cleanup();
+
+// Entry compatibility is enforced by both the context hooks and the execution veto.
+const oldLeader = "agent-teams-leader";
+const newLeader = "team-leader";
+const { resolveConfig } = await import("../dist/server/config.js");
+const { resolveLeaderAgent } = await import("../dist/server/members.js");
+assert.equal(resolveConfig().leaderAgent, newLeader);
+sessions.set("entry", { id: "entry", agent: "build" });
+
+async function checkEntry({ configured, registered = [], expectedSwitch, allowed }) {
+  const dispose = await plugin.setup({
+    ...ctx,
+    options: { installAgents: false, memberAgent: "build", leaderAgent: configured, stateDir: ".entry-test" },
+    agent: { async get({ agentID }) {
+      if (!registered.includes(agentID)) throw new Error("no such agent");
+      return { id: agentID };
+    } },
+  });
+  try {
+    for (const agent of [oldLeader, newLeader, "custom", "build"]) {
+      const event = { sessionID: "entry", agent, tool: "agent_teams_status" };
+      for (const name of ["context", "compaction", "generate"]) {
+        const shaped = { ...event, system: [], tools: { agent_teams_status: {} } };
+        await sessionHooks.get(name)(shaped);
+        assert.equal("agent_teams_status" in shaped.tools, allowed.includes(agent));
+      }
+      const execute = toolHooks.get("execute.before");
+      if (allowed.includes(agent)) await execute(event);
+      else await assert.rejects(execute(event), /team tools belong to/);
+    }
+    const switchCount = agentSwitches.length;
+    await commands.get("agent-teams").execute({ sessionID: "entry", prompt: { text: "" } });
+    assert.deepEqual(agentSwitches.slice(switchCount), expectedSwitch ? [{ sessionID: "entry", agent: expectedSwitch }] : []);
+  } finally {
+    await dispose();
+  }
+}
+
+await checkEntry({ registered: [oldLeader], expectedSwitch: newLeader, allowed: [newLeader, oldLeader] });
+await checkEntry({ configured: oldLeader, registered: [oldLeader, newLeader], expectedSwitch: oldLeader, allowed: [oldLeader] });
+await checkEntry({ configured: oldLeader, registered: [newLeader], expectedSwitch: newLeader, allowed: [newLeader, oldLeader] });
+await checkEntry({ configured: "custom", expectedSwitch: "custom", allowed: ["custom"] });
+await checkEntry({ configured: "any", allowed: [newLeader, oldLeader, "custom", "build"] });
+
+// Installation preserves both registered agent definitions and existing Markdown.
+const configDir = join(ws, "config");
+const firstConfigDir = process.env.OPENCODE_CONFIG_DIR;
+const oldFile = join(configDir, "agent", `${oldLeader}.md`);
+const newFile = join(configDir, "agent", `${newLeader}.md`);
+let reloads = 0;
+const registeredLeaders = new Set();
+const leaderRuntime = (options) => ({
+  options: resolveConfig(options),
+  ctx: { agent: {
+    async get({ agentID }) {
+      if (!registeredLeaders.has(agentID)) throw new Error("no such agent");
+      return { id: agentID };
+    },
+    async reload() { reloads++; },
+  } },
+  log() {},
+});
+try {
+  process.env.OPENCODE_CONFIG_DIR = configDir;
+  await mkdir(join(configDir, "agent"), { recursive: true });
+  await writeFile(oldFile, "user's legacy agent");
+  registeredLeaders.add(newLeader);
+  assert.equal(await resolveLeaderAgent(leaderRuntime()), newLeader);
+  assert.equal(reloads, 0);
+  await assert.rejects(readFile(newFile), { code: "ENOENT" });
+
+  registeredLeaders.clear();
+  assert.equal(await resolveLeaderAgent(leaderRuntime({ installAgents: false })), newLeader);
+  assert.equal(reloads, 0);
+  await assert.rejects(readFile(newFile), { code: "ENOENT" });
+  assert.equal(await resolveLeaderAgent(leaderRuntime()), newLeader);
+  assert.deepEqual(await readFile(newFile), await readFile(new URL("../agents/team-leader.md", import.meta.url)));
+  assert.equal(reloads, 1);
+
+  await writeFile(newFile, "user's current agent");
+  assert.equal(await resolveLeaderAgent(leaderRuntime()), newLeader);
+  assert.equal(await readFile(newFile, "utf8"), "user's current agent");
+  assert.equal(await readFile(oldFile, "utf8"), "user's legacy agent");
+  assert.equal(reloads, 2);
+} finally {
+  if (firstConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+  else process.env.OPENCODE_CONFIG_DIR = firstConfigDir;
+}
+
 await rm(ws, { recursive: true, force: true });
 console.log("SMOKE OK — tools registered:", tools.size, "| prompts:", prompts.length, "| rpc events:", events.length);

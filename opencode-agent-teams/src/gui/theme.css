@@ -42,6 +42,7 @@
 /* Panel shell */
 .at-root {
   --at-panel-card-bg: var(--v2-background-bg-base, #fff);
+  --at-segment-selected-bg: #fff;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -54,6 +55,7 @@
 
 .at-root[data-dark="true"] {
   --at-panel-card-bg: var(--v2-background-bg-layer-01, #242424);
+  --at-segment-selected-bg: var(--v2-background-bg-layer-03, #444);
 }
 
 .at-tab-label {
@@ -78,29 +80,76 @@
 }
 
 .at-toolbar {
-  display: flex;
+  --at-control-height: 30px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
   padding: 8px;
 }
 
+.at-select-wrap {
+  --at-select-inset: 8px;
+  position: relative;
+  width: min(100%, 160px);
+}
+
+.at-select-wrap::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: var(--at-select-inset);
+  top: 50%;
+  width: 10px;
+  height: 6px;
+  transform: translateY(-50%);
+  background: currentColor;
+  clip-path: polygon(0 0, 50% 65%, 100% 0, 100% 30%, 50% 100%, 0 30%);
+  pointer-events: none;
+}
+
 .at-select {
-  flex: 1;
-  min-width: 90px;
-  max-width: 100%;
-  padding: 3px 6px;
+  appearance: none;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  height: var(--at-control-height);
+  padding-inline: var(--at-select-inset) calc(var(--at-select-inset) + 16px);
+  border: 0;
   background: var(--at-bg-row);
   color: var(--at-text);
-  border-radius: 6px;
+  border-radius: 8px;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.at-select:focus {
+  outline: none;
+  box-shadow: none;
 }
 
 .at-tabs {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  box-sizing: border-box;
+  height: var(--at-control-height);
   gap: 2px;
   padding: 2px;
   border-radius: 8px;
   background: var(--at-bg-row);
+}
+
+.at-toolbar-status {
+  grid-column: 1 / -1;
+  color: var(--at-st-failed);
+  font-size: 11px;
+}
+
+.at-overview > .at-panel-card {
+  padding-block: 10px;
+}
+
+.at-overview > .at-stack {
+  gap: 6px;
 }
 
 .at-card-heading {
@@ -110,6 +159,7 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 14px;
+  line-height: 20px;
 }
 
 .at-team-status {
@@ -121,9 +171,10 @@
 }
 
 .at-section-title {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 12px;
   font-weight: 600;
+  line-height: 18px;
 }
 
 .at-panel-message {
@@ -140,6 +191,10 @@
 
 .at-task-row {
   align-items: baseline;
+}
+
+.at-section-title + :is(.at-member-row, .at-task-row) {
+  padding-block-start: 4px;
 }
 
 .at-member-row + .at-member-row,
@@ -184,19 +239,33 @@
 
 /* View switcher (segmented) */
 .at-tab {
+  display: grid;
+  place-items: center;
   background: transparent;
   color: var(--at-text-muted);
   border: none;
-  font-size: 11px;
-  padding: 2px 8px;
+  font: inherit;
+  font-weight: 500;
+  padding: 0 8px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .at-tab[aria-pressed="true"] {
-  color: var(--at-accent);
-  background: var(--at-accent-bg);
-  font-weight: 700;
+  color: var(--at-text);
+  background: var(--at-segment-selected-bg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 16%);
+}
+
+.at-tab:focus-visible {
+  outline: 1px solid var(--at-text-muted);
+  outline-offset: 1px;
+}
+
+.at-select:focus-visible:not([data-pointer-focus="true"]) {
+  outline: 1px solid var(--at-accent);
+  outline-offset: 1px;
 }
 
 /* Status pill */

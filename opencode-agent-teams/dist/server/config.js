@@ -1,5 +1,6 @@
 /** Plugin options with defaults (mirror dsh-agent-teams config keys where they still apply). */
-export const SHIPPED_LEADER_AGENT = "agent-teams-leader";
+export const SHIPPED_LEADER_AGENT = "team-leader";
+export const LEGACY_LEADER_AGENT = "agent-teams-leader";
 export const SHIPPED_MEMBER_AGENT = "agent-teams-member";
 export function resolveConfig(raw) {
     const r = raw ?? {};

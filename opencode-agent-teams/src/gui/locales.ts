@@ -2,6 +2,7 @@
 const STRINGS = {
   en: {
     "panel.title": "AgentTeams",
+    "panel.views": "Team views",
     "panel.overview": "Team",
     "panel.dag": "DAG",
     "panel.mail": "Mail",
@@ -21,6 +22,7 @@ const STRINGS = {
   },
   zh: {
     "panel.title": "智能团队",
+    "panel.views": "团队视图",
     "panel.overview": "团队",
     "panel.dag": "任务图",
     "panel.mail": "邮箱",

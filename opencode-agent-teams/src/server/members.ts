@@ -1,5 +1,4 @@
 /** Member lifecycle on OpenCode sessions: spawn (persistent child session), wake (steer/queue), interrupt, retire. */
-import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +8,7 @@ import { writeTeam } from "./state.ts";
 import type { TeamMember, TeamState } from "./types.ts";
 import { sanitizeKey } from "./types.ts";
 import { memberPersona, memberWelcome } from "../shared/protocol.ts";
-import { SHIPPED_LEADER_AGENT, SHIPPED_MEMBER_AGENT } from "./config.ts";
+import { LEGACY_LEADER_AGENT, SHIPPED_LEADER_AGENT, SHIPPED_MEMBER_AGENT } from "./config.ts";
 
 export const MEMBER_AGENT_NAME = SHIPPED_MEMBER_AGENT;
 export const MEMBER_MARKER = "agent-teams";
@@ -215,11 +214,13 @@ export function effectiveMemberAgent(rt: Rt): Promise<string> {
 export async function ensureShippedAgent(rt: Rt, id: string): Promise<void> {
   const file = join(agentConfigDir(), `${id}.md`);
   try {
-    if (!existsSync(file)) {
-      await mkdir(dirname(file), { recursive: true });
-      const shipped = await readFile(new URL(`../../agents/${id}.md`, import.meta.url));
-      await writeFile(file, shipped);
+    await mkdir(dirname(file), { recursive: true });
+    const shipped = await readFile(new URL(`../../agents/${id}.md`, import.meta.url));
+    try {
+      await writeFile(file, shipped, { flag: "wx" });
       rt.log(`installed agent file ${file}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
     await rt.ctx.agent.reload();
   } catch (error) {
@@ -227,9 +228,13 @@ export async function ensureShippedAgent(rt: Rt, id: string): Promise<void> {
   }
 }
 
-/** Install the shipped leader agent when the configured leader is the shipped one. */
-export async function ensureLeaderAgent(rt: Rt): Promise<void> {
-  if (!rt.options.installAgents || rt.options.leaderAgent !== SHIPPED_LEADER_AGENT) return;
-  if (await hostHasAgent(rt, SHIPPED_LEADER_AGENT)) return;
-  await ensureShippedAgent(rt, SHIPPED_LEADER_AGENT);
+/** Resolve the entry agent against the host's merged agent registry. */
+export async function resolveLeaderAgent(rt: Rt): Promise<string> {
+  const configured = rt.options.leaderAgent;
+  if (configured === LEGACY_LEADER_AGENT && await hostHasAgent(rt, configured)) return configured;
+  if (configured !== SHIPPED_LEADER_AGENT && configured !== LEGACY_LEADER_AGENT) return configured;
+  if (rt.options.installAgents && !(await hostHasAgent(rt, SHIPPED_LEADER_AGENT))) {
+    await ensureShippedAgent(rt, SHIPPED_LEADER_AGENT);
+  }
+  return SHIPPED_LEADER_AGENT;
 }

@@ -29,6 +29,7 @@ type View = "overview" | "dag" | "mail";
 
 function PanelRoot(props: { session: MountedSession; dark: boolean; t: ReturnType<typeof createT> }) {
   const [view, setView] = createSignal<View>("overview");
+  const [pointerFocus, setPointerFocus] = createSignal(false);
   const t = props.t;
   createEffect(() => bindWorkspace(props.session));
   const approve = (id: string) => approveTeam(props.session, id);
@@ -37,17 +38,23 @@ function PanelRoot(props: { session: MountedSession; dark: boolean; t: ReturnTyp
       <Show when={store.teams().length > 0 || (store.loaded() && !store.connected())}>
         <div class="at-toolbar at-panel-card">
           <Show when={store.teams().length > 0}>
-            <select class="at-select" aria-label={t("panel.title")} onChange={(e) => store.select(e.currentTarget.value || undefined)}>
-              <For each={store.teams()}>{(team) => <option value={team.id} selected={team.id === store.selected()}>{team.name}</option>}</For>
-            </select>
-          </Show>
-          <Show when={store.loaded() && !store.connected()}>
-            <span style={{ "font-size": "11px", color: "var(--at-st-failed)" }} title={store.lastError()}>
-              {t("panel.disconnected")}
-            </span>
+            <div class="at-select-wrap">
+              <select
+                class="at-select"
+                data-pointer-focus={pointerFocus()}
+                aria-label={t("panel.title")}
+                title={store.teams().find((team) => team.id === store.selected())?.name}
+                onPointerDown={() => setPointerFocus(true)}
+                onKeyDown={() => setPointerFocus(false)}
+                onBlur={() => setPointerFocus(false)}
+                onChange={(e) => store.select(e.currentTarget.value || undefined)}
+              >
+                <For each={store.teams()}>{(team) => <option value={team.id} selected={team.id === store.selected()}>{team.name}</option>}</For>
+              </select>
+            </div>
           </Show>
           <Show when={store.team()}>
-            <span class="at-tabs">
+            <div class="at-tabs" role="group" aria-label={t("panel.views")}>
               <For each={["overview", "dag", "mail"] as View[]}>
                 {(name) => (
                   <button type="button" class="at-tab" aria-pressed={view() === name} onClick={() => setView(name)}>
@@ -55,7 +62,10 @@ function PanelRoot(props: { session: MountedSession; dark: boolean; t: ReturnTyp
                   </button>
                 )}
               </For>
-            </span>
+            </div>
+          </Show>
+          <Show when={store.loaded() && !store.connected()}>
+            <div class="at-toolbar-status" title={store.lastError()}>{t("panel.disconnected")}</div>
           </Show>
         </div>
       </Show>

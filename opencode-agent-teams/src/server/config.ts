@@ -1,5 +1,6 @@
 /** Plugin options with defaults (mirror dsh-agent-teams config keys where they still apply). */
-export const SHIPPED_LEADER_AGENT = "agent-teams-leader";
+export const SHIPPED_LEADER_AGENT = "team-leader";
+export const LEGACY_LEADER_AGENT = "agent-teams-leader";
 export const SHIPPED_MEMBER_AGENT = "agent-teams-member";
 
 export interface PluginConfig {
@@ -15,7 +16,8 @@ export interface PluginConfig {
   installAgents: boolean;
   /**
    * Entry agent that receives team goals and is the only non-captain session that
-   * sees the captain tools. `agent-teams-leader` = the shipped leader agent;
+   * sees the captain tools. `team-leader` = the shipped leader agent;
+   * `agent-teams-leader` resolves to the shipped agent if the old ID is absent;
    * any other id = a leader you defined yourself; `"any"` = every session may
    * lead a team (zero-config mode, captain tools visible everywhere).
    */
