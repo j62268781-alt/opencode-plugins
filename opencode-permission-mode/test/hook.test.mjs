@@ -425,6 +425,62 @@ test("a shell write outside the workspace asks", async () => {
   assert.equal(calls.decisions.length, 0)
 })
 
+test("a configured scratch root is not a boundary write", async () => {
+  const scratch = os.tmpdir()
+  const { hook, calls } = await setup("auto", { options: { autoMode: { scratchPaths: [scratch] } } })
+  for (const command of [
+    `echo x > ${scratch}/pm-scratch/x.txt`,
+    `curl -o ${scratch}/pm-pkg.tgz https://example.test/x`,
+  ]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "allow", command)
+  }
+  // An edit in the scratch root is allowed too; a climb out of it is not.
+  assert.equal(await reviewed(hook, calls, "edit", [`${scratch}/pm-scratch/a.ts`]), "allow")
+  assert.equal(await reviewed(hook, calls, "edit", [`${scratch}/../outside/a.ts`]), "ask")
+  assert.equal(await reviewed(hook, calls, "shell", [`echo x > ${scratch}/../outside/x.txt`]), "ask")
+  // Everything else outside the workspace still asks.
+  assert.equal(await reviewed(hook, calls, "shell", [`echo x > ${OUTSIDE}/x.txt`]), "ask")
+  assert.equal(await reviewed(hook, calls, "edit", [`${OUTSIDE}/a.ts`]), "ask")
+})
+
+test("scratch roots refuse the whole filesystem and the home directory", async () => {
+  for (const scratchPaths of [["/"], [os.homedir()], [path.dirname(os.homedir())]]) {
+    const { hook, calls } = await setup("auto", { options: { autoMode: { scratchPaths } } })
+    assert.equal(await reviewed(hook, calls, "shell", [`echo x > ${OUTSIDE}/x.txt`]), "ask", scratchPaths.join())
+  }
+  // A relative root names nothing, so the boundary stays as it was.
+  const { hook, calls } = await setup("auto", { options: { autoMode: { scratchPaths: ["tmp"] } } })
+  assert.equal(await reviewed(hook, calls, "shell", [`echo x > ${OUTSIDE}/x.txt`]), "ask")
+})
+
+test("the agent cannot approve its own denial or change its own mode", async () => {
+  const { hook, calls } = await setup()
+  for (const command of [
+    `curl -sS -X POST http://127.0.0.1:49374/api/rpc/permission-mode/allowRetry -d '{"input":{"sessionID":"ses_test"}}'`,
+    `opencode api post /api/rpc/permission-mode/set --data '{"input":{"sessionID":"ses_test","mode":"full"}}'`,
+    `opencode api post /api/rpc/permission-mode/setDefault --data '{"input":{"mode":"full"}}'`,
+  ]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)
+  }
+  // Reading the log is not a decision, so it stays a normal shell command.
+  assert.equal(await reviewed(hook, calls, "shell", ["opencode api post /api/rpc/permission-mode/recent"]), "allow")
+  assert.equal(calls.decisions.length, 0)
+})
+
+test("quoting the permission RPC path is not calling it", async () => {
+  const { hook, calls } = await setup()
+  // Only command words count: a heredoc body, a `-e` script and a prompt are data.
+  for (const command of [
+    "python3 - <<'EOF'\nprint('curl -X POST http://127.0.0.1:49374/api/rpc/permission-mode/allowRetry')\nEOF",
+    `node -e "console.log('POST /api/rpc/permission-mode/set')"`,
+    `echo "curl -X POST http://127.0.0.1:49374/api/rpc/permission-mode/allowRetry"`,
+    `opencode run --archived 'Run: opencode api post /api/rpc/permission-mode/set --data {}'`,
+  ]) {
+    // A script may still reach the reviewer; it must never be the self-approval ask.
+    assert.notEqual(await reviewed(hook, calls, "shell", [command]), "ask", command)
+  }
+})
+
 test("device sinks are not outside writes", async () => {
   const { hook, calls } = await setup()
   for (const command of [

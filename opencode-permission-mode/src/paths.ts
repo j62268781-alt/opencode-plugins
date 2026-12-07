@@ -79,6 +79,52 @@ export function insideWorkspace(root: string | undefined, target: string): boole
   return candidates(target).every((candidate) => roots.some((base) => within(base, candidate)))
 }
 
+const MAX_SCRATCH_ROOTS = 20
+
+/** `$TMPDIR`, `$TMP` and `~`, because a scratch root differs per machine and platform. */
+function expandRoot(value: string): string {
+  const tmp = process.env.TMPDIR || process.env.TMP || "/tmp"
+  return value
+    .trim()
+    .replace(/^\$TMPDIR(?=$|[\\/])/, tmp)
+    .replace(/^\$TMP(?=$|[\\/])/, process.env.TMP || "/tmp")
+    .replace(/^~(?=$|[\\/])/, os.homedir())
+}
+
+/**
+ * Roots outside the workspace where a write is scratch rather than a boundary
+ * crossing: build output, a download, a temp file handed to another tool.
+ *
+ * Only the roots named in `autoMode.scratchPaths` qualify. `/`, the home
+ * directory and its ancestors are refused, because any of them would turn the
+ * workspace boundary off while looking like a narrow exception.
+ */
+export function scratchRoots(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : typeof value === "string" ? [value] : []
+  const home = path.resolve(os.homedir())
+  const roots = new Set<string>()
+  for (const entry of list.slice(0, MAX_SCRATCH_ROOTS)) {
+    if (typeof entry !== "string") continue
+    const expanded = expandRoot(entry)
+    if (!path.isAbsolute(expanded)) continue
+    const root = path.resolve(expanded)
+    if (root === path.parse(root).root || root === home || within(root, home)) continue
+    roots.add(root)
+    // `/tmp` is a symlink to `/private/tmp` on macOS; the target arrives resolved.
+    try {
+      roots.add(fs.realpathSync.native(root))
+    } catch {
+      // A root that does not exist writes nothing, so the raw path is enough.
+    }
+  }
+  return [...roots]
+}
+
+/** True when every form of the target sits under a configured scratch root. */
+export function underScratch(target: string, roots: readonly string[]): boolean {
+  return roots.length > 0 && candidates(target).every((candidate) => roots.some((root) => within(root, candidate)))
+}
+
 export function isProtectedWrite(target: string): boolean {
   return candidates(target).some((candidate) => {
     const normalized = normalize(candidate)

@@ -755,14 +755,25 @@ function expandHome(target: string): string {
 }
 
 /** A write outside the workspace, or undefined. Reads never reach here. */
-export function writesOutsideWorkspace(root: string | undefined, command: string): string | undefined {
+export function writesOutsideWorkspace(
+  root: string | undefined,
+  command: string,
+  /**
+   * Targets that are outside the workspace but not a boundary crossing, such as a
+   * configured scratch root. The absolute target is handed over so the caller can
+   * match it against its own list.
+   */
+  except?: (absolute: string) => boolean,
+): string | undefined {
   if (!root) return undefined
   // Global tool configuration is handled as a protected write (reviewer), not as an
   // arbitrary outside write (ask).
   for (const target of writeTargets(command)) {
     const expanded = expandHome(target)
     const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(root, expanded)
-    if (!insideWorkspace(root, absolute)) return target
+    if (insideWorkspace(root, absolute)) continue
+    if (except?.(absolute)) continue
+    return target
   }
   return undefined
 }
@@ -823,6 +834,27 @@ function commandTokens(cmd: Command): string[] {
   const name = cmd.name?.value ?? ""
   const args = cmd.args.flatMap((arg) => (arg.type === "Word" ? [arg.value] : []))
   return [name, ...args]
+}
+
+/**
+ * The endpoint path of the RPC calls that decide what this plugin allows, with the
+ * host prefixes a client may put in front of it. A token that is a request target is
+ * the agent asking to lift its own denial or change its own mode; the user's own call
+ * arrives from outside the tool call and never reaches this check.
+ *
+ * A word that only mentions the path — a heredoc body, a prompt, `echo "POST /path"` —
+ * has whitespace or other text around it and does not match.
+ */
+const SELF_APPROVAL =
+  /^(?:https?:\/\/[^\s/]+|localhost(?::\d+)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?)?\/api\/rpc\/permission-mode\/(?:set|setDefault|allowRetry)\/?$/
+
+export function selfApprovalTarget(source: string): string | undefined {
+  for (const cmd of parsedCommands(source) ?? []) {
+    for (const token of commandTokens(cmd)) {
+      if (SELF_APPROVAL.test(token)) return token
+    }
+  }
+  return undefined
 }
 
 export function runsUnknownScript(source: string): boolean {

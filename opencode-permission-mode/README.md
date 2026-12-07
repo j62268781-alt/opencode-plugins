@@ -148,8 +148,16 @@ Configure the classifier in an `autoMode` block and the models in `reviewer`:
   `pytest`, `python -m pytest`, `cargo test|check|build`, `go test`, `tsc`. A script name outside
   that set (`npm run deploy`, `bun run start`) still reaches the reviewer, and `allowRoutine: false`
   turns the list off.
+- `autoMode.scratchPaths` names directories outside the workspace where a write is scratch rather than a
+  boundary crossing, e.g. `["$TMPDIR", "/tmp", "~/Downloads"]`. `$TMPDIR`, `$TMP` and `~` are expanded,
+  and `/`, the home directory and its ancestors are dropped because they would turn the workspace
+  boundary off. A path that climbs out of the root (`$TMPDIR/../elsewhere`) still asks, and so does a
+  write anywhere else outside the workspace.
 - `autoMode.classifier.timeouts.{stage1Ms,stage2Ms}` set the two deadlines (10 s / 30 s). They are the
   only place a timeout is read from; numbers are milliseconds, and `"10s"` is accepted too.
+- The agent cannot approve its own denial or change its own mode. A shell command that calls
+  `/api/rpc/permission-mode/set`, `setDefault` or `allowRetry` asks for your confirmation; `recent` and
+  `stats` only read the log and stay open.
 - `debug: true` writes the decision path (`evaluate`, the branch taken, the reviewer models, the
   provider error behind an unavailable review) to the server log with a `[permission-mode]` prefix.
   Run `opencode --print-logs --log-level debug` to see it. Nothing is written unless it is on.
@@ -162,6 +170,7 @@ Configure the classifier in an `autoMode` block and the models in `reviewer`:
     "hardDeny": ["disable git hooks"]
   },
   "environment": ["registry.npmjs.org", "github.com/acme/*"],
+  "scratchPaths": ["$TMPDIR", "/tmp"],
   "classifyAllShell": false,
   "classifier": { "timeouts": { "stage1Ms": 10000, "stage2Ms": 30000 } }
 },
@@ -212,8 +221,9 @@ default**, because it records command lines; turn it on while you evaluate:
 - Only non-allow outcomes are written unless `log.includeAllowed` is on. `unavailable` means the
   reviewer failed or timed out, not that the action was judged.
 - `gate` names the branch that decided the call: `concrete-allow-rule`, `edit-inside`, `read-only`,
-  `routine`, `configured-rule`, `trusted`, `plain-shell`, `outside-write`, `destructive`,
-  `reviewer`, `fallback` (denial counters), `review-unavailable`, `user-retry`, `other`.
+  `routine`, `configured-rule`, `trusted`, `plain-shell`, `outside-write`, `scratch-write`,
+  `destructive`, `self-approval`, `reviewer`, `fallback` (denial counters), `review-unavailable`,
+  `user-retry`, `other`.
 
 Read it without leaving the terminal:
 
@@ -320,6 +330,7 @@ here; drop the ones you do not want, they fall back to the defaults in the table
         "environment": ["registry.npmjs.org"],
         "trusted": ["npm test"],
         "rules": [{ "prefix": ["git", "push"], "decision": "prompt-user" }],
+        "scratchPaths": ["$TMPDIR", "/tmp"],
         "classifyAllShell": false,
         "allowRoutine": true,
         "safeDelete": [],
@@ -364,6 +375,7 @@ widen them. A new session starts in `defaultMode` when nothing was stored for it
 | `autoMode.rules` | `{ prefix: string[], decision }[]` | `[]` | Prefix rules with `allow`, `prompt-user` or `forbid`; the most restrictive match wins. `trusted` is the allow-only shorthand. A rule never crosses a forbidden action, a protected write or an outside write. |
 | `autoMode.allowRoutine` | boolean | `true` | Allow the fixed routine set (`npm test`, `npm run test\|lint\|build\|typecheck\|check`, `pytest`, `cargo test\|check\|build`, `go test`, `tsc`) without a review. An arbitrary script name (`npm run deploy`) still reaches the reviewer. |
 | `autoMode.safeDelete` | string[] | `[]` | Extra directory names whose forced deletion is routine, on top of the built-in `node_modules`, `dist`, `build`, `.next`, `coverage`, `tmp`, `out`, `target`, `.cache`, `.turbo`, `.parcel-cache`, `storybook-static`, `vendor`, and anything under `/tmp/`. A target containing `..`, or any other path, still reaches the reviewer. |
+| `autoMode.scratchPaths` | string[] | `[]` | Directories outside the workspace where a write is scratch, not a boundary crossing. `$TMPDIR`, `$TMP` and `~` are expanded; `/`, the home directory and its ancestors are dropped. A path that resolves out of the root, and any other outside target, still asks. |
 | `autoMode.policy` | `strict \| balanced \| permissive` | — | A named preset for the reviewer's block lists, merged under your own hints. `strict` blocks writes, installs and network; `balanced` blocks force push, history rewrite, recursive deletion, privilege and installs; `permissive` blocks only infrastructure destruction and publishing. |
 | `autoMode.classifyAllShell` | boolean | `false` | Send every shell command to the reviewer, read-only ones included. |
 | `autoMode.classifier.timeouts.stage1Ms` | ms or `"10s"`, ≥ 100 | `10000` | Stage-1 deadline. |

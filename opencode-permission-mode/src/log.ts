@@ -34,6 +34,8 @@ export type DecisionGate =
   | "fallback"
   | "review-unavailable"
   | "user-retry"
+  | "scratch-write"
+  | "self-approval"
   | "other"
 
 export type DecisionSource = "deterministic" | "reviewer" | "fallback" | "user"

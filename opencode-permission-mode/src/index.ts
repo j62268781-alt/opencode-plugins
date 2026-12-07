@@ -7,8 +7,14 @@ import { isTrustedCommand, memoryEntry, trustedCommands } from "./trusted.js"
 import { matchRule, prefixRules, severity, type RuleMatch } from "./rules.js"
 import { isRoutineCommand } from "./routine.js"
 import { destructiveGuard } from "./destructive.js"
-import { insideWorkspace, isProtectedWrite, resolve } from "./paths.js"
-import { isReadOnlyCommand, runsUnknownScript, writesOutsideWorkspace, writesProtectedPath } from "./shell.js"
+import { insideWorkspace, isProtectedWrite, resolve, scratchRoots, underScratch } from "./paths.js"
+import {
+  isReadOnlyCommand,
+  runsUnknownScript,
+  selfApprovalTarget,
+  writesOutsideWorkspace,
+  writesProtectedPath,
+} from "./shell.js"
 import {
   decisionEntry,
   DecisionLog,
@@ -75,11 +81,20 @@ async function recentUserContext(ctx: Context, sessionID: string, maxTurns: numb
   return projectUserContext(messages ?? [], maxTurns)
 }
 
+/** The `autoMode` option group, as written, without validating it again. */
+function autoModeOptions(options: unknown): Record<string, unknown> | undefined {
+  const autoMode = (options as Record<string, unknown> | undefined)?.autoMode
+  return autoMode !== null && typeof autoMode === "object" ? (autoMode as Record<string, unknown>) : undefined
+}
+
 export default Plugin.define({
   id: "permission-mode",
   async setup(ctx) {
     // User-owned options only. Workspace config must never be able to widen these lists.
     const reviewConfig = reviewerSettings(ctx.options)
+    // Writes under these roots cross the workspace boundary on purpose: build output,
+    // a download, a temp file. Empty unless `autoMode.scratchPaths` names them.
+    const scratch = scratchRoots(autoModeOptions(ctx.options)?.scratchPaths)
     // A user allowlist for shell commands the reviewer would otherwise judge.
     const trusted = trustedCommands(ctx.options)
     // Prefix rules with a decision, most restrictive wins.
@@ -439,8 +454,14 @@ export default Plugin.define({
       }
 
       if (isEdit) {
+        const boundaryEdit = editTargets.find((target) => !insideWorkspace(root, target) && !underScratch(target, scratch))
+        if (boundaryEdit) {
+          ask("outside-write", "Writing outside the workspace needs your approval", { reason: boundaryEdit })
+          return
+        }
         if (editTargets.some((target) => !insideWorkspace(root, target))) {
-          ask("outside-write", "Writing outside the workspace needs your approval")
+          trace("allow: edit in a scratch root", { targets: editTargets })
+          allow(fingerprint, "scratch-write")
           return
         }
         if (!protectedEdit) {
@@ -457,6 +478,16 @@ export default Plugin.define({
         if (!reviewConfig.classifyAllShell && resources.length > 0 && resources.every(isReadOnlyCommand)) {
           trace("allow: read-only shell")
           allow(fingerprint, "read-only")
+          return
+        }
+        // Approving a retry, changing the mode, or changing the default mode is the
+        // user's decision. The agent can call the same RPC endpoints the user calls, so
+        // these are asked for here rather than judged by the reviewer.
+        const selfApproval = resources.map(selfApprovalTarget).find(Boolean)
+        if (selfApproval) {
+          ask("self-approval", "Changing the permission mode or approving a retry is your decision, not the agent's", {
+            reason: selfApproval,
+          })
           return
         }
         const guard = destructiveGuard(resources, (await getReviewContext()).latest, reviewConfig.safeDelete)
@@ -503,8 +534,11 @@ export default Plugin.define({
           allow(fingerprint, "trusted", "user")
           return
         }
-        // A shell command that writes outside the workspace is a boundary write.
-        const outsideWrite = resources.map((resource) => writesOutsideWorkspace(root, resource)).find(Boolean)
+        // A shell command that writes outside the workspace is a boundary write, unless
+        // the target is a configured scratch root.
+        const outsideWrite = resources
+          .map((resource) => writesOutsideWorkspace(root, resource, (absolute) => underScratch(absolute, scratch)))
+          .find(Boolean)
         if (outsideWrite) {
           ask("outside-write", `Writing outside the workspace needs your approval: ${outsideWrite}`, { reason: outsideWrite })
           return
