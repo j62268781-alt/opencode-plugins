@@ -254,6 +254,20 @@ test("a flag that writes or runs a program is its own decision", () => {
   }
 })
 
+test("the command xargs runs is a decision of its own", () => {
+  // The items are on stdin, so the line does not name the file it writes.
+  assert.equal(executionFlag("find . -name '*.log' | xargs rm"), "rm")
+  assert.equal(executionFlag("xargs -I {} cp {} /tmp/x"), "cp")
+  assert.equal(executionFlag("xargs -0 -n 1 chmod 600"), "chmod")
+  assert.equal(executionFlag("parallel rm ::: a b"), "rm")
+  assert.equal(executionFlag("xargs sh -c 'id'"), "sh")
+  // Options take values, and a reading command is not flagged.
+  assert.equal(executionFlag("xargs -n 1 echo"), undefined)
+  assert.equal(executionFlag("xargs -I {} grep -l foo {}"), undefined)
+  assert.equal(executionFlag("xargs"), undefined)
+  assert.equal(isReadOnlyCommand("find . -name '*.log' | xargs rm"), false)
+})
+
 test("the flag is named, and a write it names is a target", () => {
   assert.equal(executionFlag("git -c core.pager=cat log -1"), "-c")
   assert.equal(executionFlag("tar --to-command=sh -xf a.tar"), "--to-command=sh")

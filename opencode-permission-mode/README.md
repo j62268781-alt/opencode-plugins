@@ -32,7 +32,10 @@ broad rule cannot; see below.
   path asks. `date -s`, `find -delete`, `find -fprint`, `git -c core.pager=…`, `git --paginate`,
   `tar --to-command=…`, `tar --use-compress-program=…`, `sort --compress-program=…`, `awk -f` and
   an `awk` program that calls `system()` or redirects inside the program are always reviewed, even
-  when a rule or a trusted prefix names the command.
+  when a rule or a trusted prefix names the command. So is a wrapper that runs a writing or
+  executing command it was handed on stdin: `find . -name '*.log' | xargs rm`,
+  `xargs -I {} cp {} /tmp/x`, `parallel rm ::: a b`. A `xargs` line that runs a reading command
+  (`xargs grep -l foo`) is still judged on its own.
 - A routine build or test command from the built-in table: `pytest`, `tsc`, `python -m pytest`,
   `cargo test|check|build`, `go test`, `npx tsc`, `npm|pnpm|yarn|bun test|run test|lint|build|typecheck|check|compile|verify`,
   `flutter test|analyze|build|clean|doctor|devices`, `dart analyze|format|test`. A publisher name

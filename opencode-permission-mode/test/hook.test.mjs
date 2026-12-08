@@ -557,6 +557,14 @@ test("a flagged line is reviewed even when a rule allows its command", async () 
     assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
   }
   assert.equal(calls.decisions.length, 3)
+  // `xargs` writes what the first command lists, so the whole line is reviewed.
+  const piped = await setup("auto", {
+    options: { autoMode: { rules: [{ resource: "find", effect: "allow" }] } },
+  })
+  assert.equal(
+    await reviewed(piped.hook, piped.calls, "shell", ["find . -name '*.log' | xargs rm"]),
+    "reviewer",
+  )
 })
 
 test("a flag that names a file is a write target, so the boundary decides", async () => {

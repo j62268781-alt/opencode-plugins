@@ -73,6 +73,31 @@ const AWK_SIDE_EFFECT =
   /(?:^|[^.\w])system\s*\(|\|&?\s*["']|\bgetline\b|\bclose\s*\(|\bfflush\s*\(|>>?\s*[A-Za-z_$"']|["']\s*\|/
 const FIND_WRITE_OPTION = /^-(?:delete|exec|execdir|ok|okdir|fls|fprint|fprint0|fprintf)$/
 
+/** Options of `xargs`/`parallel` that take a value, so the value is not read as the command. */
+const XARGS_VALUE_OPTION = /^(?:-a|-d|-E|-I|-L|-n|-P|-s|--arg-file|--delimiter|--eof|--max-args|--max-chars|--max-lines|--max-procs|--process-slot-var|--replace)(?:=|$)/
+
+/**
+ * A command xargs runs once per item. The item is on stdin, so the write target
+ * cannot be read from the line: the command itself is the whole decision.
+ */
+const XARGS_RUNS = /^(?:rm|rmdir|mv|cp|install|rsync|tee|dd|truncate|touch|chmod|chown|ln|mkdir|tar|sed|sh|bash|zsh|dash|ksh|fish|node|python3?|perl|ruby|php|lua|eval|env|sudo|doas)(?:\.exe)?$/
+
+/** The command a wrapper such as `xargs` runs, or undefined when it names none. */
+function wrappedCommand(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (XARGS_VALUE_OPTION.test(arg)) {
+      index++
+      continue
+    }
+    if (arg.startsWith("-") || arg === "-") continue
+    // `parallel rm ::: a b` ends the command at the argument separator.
+    if (arg === ":::") return undefined
+    return arg
+  }
+  return undefined
+}
+
 /** The global options of git, which sit before the subcommand. */
 function untilSubcommand(args: readonly string[]): string[] {
   const out: string[] = []
@@ -94,6 +119,12 @@ export function flagExecution(root: string, args: readonly string[]): string | u
   // `date -s` sets the clock, which no other tool can undo.
   if (root === "date") return args.find((arg) => /^(?:-s|--set)(?:=|$)/.test(arg))
   if (root === "find") return args.find((arg) => FIND_WRITE_OPTION.test(arg))
+  // `find . -name '*.log' | xargs rm` writes what the first command lists.
+  if (root === "xargs" || root === "parallel") {
+    const command = wrappedCommand(args)
+    const name = command?.toLowerCase().replace(/^.*[\\/]/, "")
+    if (name && XARGS_RUNS.test(name)) return command
+  }
   if (["awk", "gawk", "mawk", "nawk"].includes(root)) {
     const programFile = args.find((arg) => AWK_PROGRAM_OPTION.test(arg))
     if (programFile) return programFile
