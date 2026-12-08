@@ -69,28 +69,31 @@ function PanelRoot(props: { session: MountedSession; dark: boolean; t: ReturnTyp
           </Show>
         </div>
       </Show>
-      <Show when={!store.loaded()}>
-        <div class="at-panel-card at-panel-message">
-          {t("panel.connecting")}
-          <Show when={store.lastError()}>
-            <div style={{ "margin-top": "4px", color: "var(--at-st-failed)", "word-break": "break-all" }}>{store.lastError()}</div>
+      {/* Only this area scrolls; the toolbar above stays pinned. */}
+      <div class="at-scroll">
+        <Show when={!store.loaded()}>
+          <div class="at-panel-card at-panel-message">
+            {t("panel.connecting")}
+            <Show when={store.lastError()}>
+              <div style={{ "margin-top": "4px", color: "var(--at-st-failed)", "word-break": "break-all" }}>{store.lastError()}</div>
+            </Show>
+          </div>
+        </Show>
+        <Show when={store.loaded() && store.teams().length === 0}>
+          <div class="at-panel-card at-panel-message">{t("panel.empty")}</div>
+        </Show>
+        <Show when={store.team()}>
+          <Show when={view() === "overview"}>
+            <Overview team={store.team()!} t={t} onApprove={approve} />
           </Show>
-        </div>
-      </Show>
-      <Show when={store.loaded() && store.teams().length === 0}>
-        <div class="at-panel-card at-panel-message">{t("panel.empty")}</div>
-      </Show>
-      <Show when={store.team()}>
-        <Show when={view() === "overview"}>
-          <Overview team={store.team()!} t={t} onApprove={approve} />
+          <Show when={view() === "dag"}>
+            <DagView team={store.team()!} t={t} />
+          </Show>
+          <Show when={view() === "mail"}>
+            <MailView_ messages={store.mail()} t={t} />
+          </Show>
         </Show>
-        <Show when={view() === "dag"}>
-          <DagView team={store.team()!} t={t} />
-        </Show>
-        <Show when={view() === "mail"}>
-          <MailView_ messages={store.mail()} t={t} />
-        </Show>
-      </Show>
+      </div>
     </div>
   );
 }

@@ -135,11 +135,10 @@ export interface MemberLike {
   status?: string;
 }
 
-/** Shared anatomy: status dot + stacked name (title) / role (subtitle) + status tag. */
+/** Shared anatomy: stacked name (title) / role (subtitle) + status tag. */
 function MemberFacts(props: { member: MemberLike; t: T }) {
   return (
     <>
-      <span class="at-member-dot" style={{ background: statusColor(memberTone(props.member.status)) }} />
       <span class="at-member-main">
         <span class="at-member-name" title={props.member.name}>{props.member.name}</span>
         <Show when={props.member.role}>
