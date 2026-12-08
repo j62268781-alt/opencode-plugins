@@ -26,9 +26,10 @@ function addTarget(targets: string[], value: string | undefined): void {
   const cleaned = value.replace(/^["']/, "").replace(/["']$/, "")
   if (!cleaned || cleaned.startsWith("&") || cleaned.startsWith("-")) return
   if (cleaned.toLowerCase() === "$null" || cleaned === "NUL") return
-  // Writing a device sink changes no state, and `2>/dev/null` is too common to ask for.
-  // The match is exact, so `/dev/null/../etc/passwd` stays a real outside write.
-  if (DEVICE_SINK.test(cleaned)) return
+  // A device write changes no file the boundary protects, and `2>/dev/null` is too
+  // common to ask for. Block devices and kernel memory are not device writes here,
+  // so a redirect into one stays a target the guard can deny.
+  if (deviceWrite(cleaned)) return
   const resolved = cleaned.startsWith("(") ? subexpressionPath(cleaned) : cleaned
   if (!resolved) return
   targets.push(resolved)
@@ -36,6 +37,22 @@ function addTarget(targets: string[], value: string | undefined): void {
 
 /** Device nodes that discard output or forward it to an already-open stream. */
 export const DEVICE_SINK = /^\/dev\/(?:null|zero|stdout|stderr|tty|fd\/\d+)$/i
+
+/** Device nodes whose write replaces a disk or kernel memory, not a file. */
+const DANGEROUS_DEVICE =
+  /^\/dev\/(?:mem|kmem|port|kmsg|watchdog|(?:r?disk|nvme|mmcblk|md|dm-|loop|sr)\d|(?:sd|hd|vd|xvd)[a-z])/
+
+/**
+ * A write into `/dev` is a device write rather than a boundary crossing: the
+ * sinks and pseudo-terminals are ordinary, and only a disk or kernel node is
+ * destructive. A `..` anywhere keeps the path a real target, so
+ * `/dev/null/../etc/passwd` stays an outside write.
+ */
+export function deviceWrite(target: string): boolean {
+  const value = target.toLowerCase()
+  if (!value.startsWith("/dev/") || target.includes("..")) return false
+  return !DANGEROUS_DEVICE.test(value)
+}
 
 /**
  * `(Join-Path $PWD package.json)` names a real path once the location prefix is
@@ -206,6 +223,16 @@ function expandHome(target: string): string {
     .replace(/^(?:\$env:)?PWD(?=[\\/]|$)/i, ".")
   if (expanded === "~") return home
   return expanded.startsWith("~/") || expanded.startsWith("~\\") ? path.join(home, expanded.slice(2)) : expanded
+}
+
+/** A write to a disk or kernel device, or undefined. */
+export function writesDeviceNode(root: string | undefined, command: string): string | undefined {
+  for (const target of writeTargets(command)) {
+    const expanded = expandHome(target)
+    const absolute = path.isAbsolute(expanded) ? expanded : path.resolve(root ?? process.cwd(), expanded)
+    if (DANGEROUS_DEVICE.test(absolute.replace(/\\/g, "/").toLowerCase())) return absolute
+  }
+  return undefined
 }
 
 /** A write outside the workspace, or undefined. Reads never reach here. */

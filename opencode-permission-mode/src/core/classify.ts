@@ -30,6 +30,7 @@ import {
   isReadOnlyInlineScript,
   runsUnknownScript,
   selfApprovalTarget,
+  writesDeviceNode,
   writesOutsideWorkspace,
   writesProtectedPath,
 } from "./shell/index.js"
@@ -168,6 +169,12 @@ export function classify(input: ClassifyInput): Verdict {
     const guard = destructiveGuard(resources, input.latestUserTurn ?? "", settings.safeDelete)
     const reviewDestructive = guard?.decision === "prompt"
     if (guard?.decision === "forbid") return { effect: "deny", gate: "destructive", reason: guard.message }
+    // A write into a disk or kernel device cannot be restored by the workspace
+    // boundary, so it is a guard rather than a review. `dd` is denied above.
+    const device = resources.map((resource) => writesDeviceNode(root, resource)).find(Boolean)
+    if (device) {
+      return { effect: "deny", gate: "destructive", reason: `Writes to the device ${device} can destroy the disk.` }
+    }
 
     // A configured `forbid` is a proven catastrophe, and outranks an approval.
     const ruleWorst = worstRule(resources, settings.prefixRules)

@@ -68,7 +68,10 @@ Every call runs the same three steps, in this order. The classifier is one file
      shell-history files. The path is found in an argument, a redirect or a `--flag=value`, so
      `cat`, `cp`, `curl -T` and `sed` are all blocked, and the block reads the symlink target too.
      A file-name pattern only counts outside the workspace, so a test fixture named `key.pem` stays
-     readable. This block never escalates to a prompt and cannot be approved.
+     readable. This block never escalates to a prompt and cannot be approved. Writing into a disk
+     or kernel device (`/dev/sda`, `/dev/rdisk2`, `/dev/nvme0n1`, `/dev/mem`) is denied the same
+     way; every other `/dev` write is a device write, not a boundary crossing, so `2>/dev/null`,
+     `> /dev/stdout` and `> /dev/full` are ordinary and never ask.
    - **ask** — a boundary only you may cross: a write outside the workspace, a write to a
      protected file, and changing the permission mode or approving a retry.
    - **unknown** — nothing proved it either way: an opaque script, a custom command, a shell

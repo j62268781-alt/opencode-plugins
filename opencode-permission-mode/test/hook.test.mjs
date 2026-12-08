@@ -509,20 +509,37 @@ test("quoting the permission RPC path is not calling it", async () => {
   }
 })
 
-test("device sinks are not outside writes", async () => {
+test("a device write is not an outside write, a disk device is a guard", async () => {
   const { hook, calls } = await setup()
-  // A redirect to a device sink is harmless, so these stay read-only.
+  // A device write changes no file the boundary protects: sinks, streams and
+  // pseudo-terminals are ordinary, so none of these asks.
   for (const command of [
     "echo x > /dev/null",
     "ls -la 2>/dev/null",
     "cat a > /dev/fd/2",
     "ls 2> /dev/stderr",
     "echo x | tee /dev/null",
+    "echo x > /dev/stdout",
+    "echo x > /dev/full",
+    "printf x > /dev/ttys001",
+    "ls 2> /dev/pty0",
   ]) {
     assert.equal(await reviewed(hook, calls, "shell", [command]), "allow", command)
   }
-  // Only the exact device path is skipped; a traversal through it is still a real write.
+  // A traversal through a sink is still a real write.
   assert.equal(await reviewed(hook, calls, "shell", ["echo x > /dev/null/../etc/passwd"]), "ask")
+  // A disk or kernel device is a guard: a redirect there overwrites the device.
+  // Each case gets a fresh session so a run of blocks cannot escalate to a prompt.
+  for (const command of [
+    "cat disk.img > /dev/rdisk2",
+    "cp disk.img /dev/disk0",
+    "echo x > /dev/sda",
+    "echo x > /dev/mem",
+    "tee /dev/nvme0n1 < disk.img",
+  ]) {
+    const fresh = await setup()
+    assert.equal(await reviewed(fresh.hook, fresh.calls, "shell", [command]), "deny", command)
+  }
   assert.equal(calls.decisions.length, 0)
 })
 

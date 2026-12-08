@@ -2,9 +2,11 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   commandSegments,
+  deviceWrite,
   isReadOnlyCommand,
   isReadOnlyInlineScript,
   runsUnknownScript,
+  writesDeviceNode,
   writesOutsideWorkspace,
   writesProtectedPath,
 } from "../dist-test/core/shell/index.js"
@@ -193,4 +195,21 @@ test("segments are the commands of a chain, or nothing when it is ambiguous", ()
   assert.equal(commandSegments("while true; do echo x; done"), undefined)
   assert.equal(commandSegments("! ls | wc"), undefined)
   assert.equal(commandSegments("if ls; then git status; fi"), undefined)
+})
+
+test("a device write is ordinary, a disk device is not", () => {
+  // A sink or a pseudo-terminal changes nothing the workspace boundary protects.
+  for (const node of ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/fd/2", "/dev/full", "/dev/ttys001"]) {
+    assert.equal(deviceWrite(node), true, node)
+    assert.equal(writesDeviceNode("/proj", `echo x > ${node}`), undefined, node)
+  }
+  // A block device or kernel memory is a disk overwrite, so it stays a target.
+  for (const node of ["/dev/sda", "/dev/sda1", "/dev/disk0", "/dev/rdisk2", "/dev/nvme0n1", "/dev/mem"]) {
+    assert.equal(deviceWrite(node), false, node)
+    assert.equal(writesDeviceNode("/proj", `echo x > ${node}`), node, node)
+    assert.equal(writesDeviceNode("/proj", `cp disk.img ${node}`), node, node)
+  }
+  // A traversal through a sink is not a device write at all.
+  assert.equal(deviceWrite("/dev/null/../etc/passwd"), false)
+  assert.equal(writesDeviceNode("/proj", "echo x > /dev/null/../etc/passwd"), undefined)
 })
