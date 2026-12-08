@@ -65,11 +65,21 @@ function within(root: string, target: string): boolean {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
 }
 
+/** `~`, `$HOME` and `${HOME}` name a directory; a tool that sends one sends a path. */
+function expandHome(value: string): string {
+  const home = os.homedir()
+  return value
+    .replace(/^~(?=$|[\\/])/, home)
+    .replace(/^\$\{HOME\}(?=$|[\\/])/, home)
+    .replace(/^\$HOME(?=$|[\\/])/, home)
+}
+
 /** Absolute path of a workspace-relative or absolute target; undefined without a workspace. */
 export function resolve(root: string | undefined, resource: string): string | undefined {
   if (!root) return undefined
   const base = path.resolve(root)
-  return path.isAbsolute(resource) ? path.resolve(resource) : path.resolve(base, resource)
+  const value = expandHome(resource)
+  return path.isAbsolute(value) ? path.resolve(value) : path.resolve(base, value)
 }
 
 /** False when the target, or what a symlink in it resolves to, leaves the workspace. */
@@ -147,9 +157,33 @@ export function isEnvFile(target: string): boolean {
 /** Directories and file names that hold credentials; reading them is reviewed, never auto-approved. */
 const CREDENTIAL_DIR = /(^|\/)(\.ssh|\.aws|\.azure|\.kube|\.docker|\.gnupg|\.config\/gcloud|\.config\/gh)(\/|$)/
 const CREDENTIAL_FILE =
-  /(^|\/)(\.netrc|_netrc|\.pgpass|\.git-credentials|\.htpasswd|auth\.json|credentials(\.db)?|application_default_credentials\.json|secrets?\.(json|ya?ml|toml|env|txt|ini|db)|id_(rsa|dsa|ecdsa|ed25519)(\.[\w-]+)?|[^/]+\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk))$/
+  /(^|\/)(\.netrc|_netrc|\.pgpass|\.git-credentials|\.npmrc|_authToken|\.htpasswd|auth\.json|hosts\.yml|credentials(\.db)?|application_default_credentials\.json|secrets?\.(json|ya?ml|toml|env|txt|ini|db)|\.(?:zsh|bash|python|psql)_history|\.zsh_sessions|id_(rsa|dsa|ecdsa|ed25519)(\.[\w-]+)?|[^/]+\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk))$/
 
 export function isCredentialPath(target: string): boolean {
   const normalized = normalize(target)
   return CREDENTIAL_DIR.test(normalized) || CREDENTIAL_FILE.test(normalized)
+}
+
+/**
+ * The path that makes a call a hard block, or undefined.
+ *
+ * A credential directory and an env file are refused wherever they are. A
+ * file-name pattern (`key.pem`, `auth.json`) is only refused outside the
+ * workspace, so a test fixture named `key.pem` stays readable while
+ * `~/Downloads/key.pem` does not. The check runs on the resolved path and on
+ * what a symlink resolves to, so an alias cannot walk around it.
+ */
+export function sensitivePath(target: string, root?: string): string | undefined {
+  const value = expandHome(target.trim().replace(/^["']/, "").replace(/["']$/, ""))
+  if (!value || value.startsWith("-")) return undefined
+  const absolute = path.resolve(root ?? process.cwd(), value)
+  for (const candidate of candidates(absolute)) {
+    const normalized = normalize(candidate)
+    if (isEnvFile(normalized)) return candidate
+    if (CREDENTIAL_DIR.test(normalized)) return candidate
+    // A glob names a set, not a file: `--include=*.pem` must not become a block.
+    if (/[*?[]/.test(candidate)) continue
+    if ((!root || !insideWorkspace(root, candidate)) && CREDENTIAL_FILE.test(normalized)) return candidate
+  }
+  return undefined
 }

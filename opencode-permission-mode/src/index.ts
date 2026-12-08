@@ -63,7 +63,11 @@ function askMessage(gate: DecisionGate, reason: string, action: string): string 
 
 /** The denial shown to the agent; a rule block names the prefix it matched. */
 function denyMessage(gate: DecisionGate, reason: string): string {
-  return gate === "configured-rule" ? `Blocked by a configured rule: "${reason}".` : reason
+  if (gate === "configured-rule") return `Blocked by a configured rule: "${reason}".`
+  if (gate === "sensitive-path") {
+    return `Blocked: ${reason} holds a credential or a secret. Do not read it through another tool, another command, or a script.`
+  }
+  return reason
 }
 
 export default Plugin.define({
@@ -263,7 +267,7 @@ export default Plugin.define({
         const entry = id ? log.find(id) : undefined
         // A destructive hard block and a `forbid` rule are guards, not reviews: they
         // are not approvable, so a retry of one stays blocked and approves nothing.
-        if (entry && entry.type === "decision" && entry.outcome === "deny" && (entry.gate === "destructive" || entry.gate === "configured-rule")) {
+        if (entry && entry.type === "decision" && entry.outcome === "deny" && (entry.gate === "destructive" || entry.gate === "configured-rule" || entry.gate === "sensitive-path")) {
           return { commands: [] }
         }
         const commands = entry ? [...entry.commands] : command ? [command] : []
@@ -411,6 +415,13 @@ export default Plugin.define({
         return
       }
       if (verdict.effect === "deny") {
+        // A credential path is a guard the user closed once and for all: it never
+        // escalates to an approval and spends none of the denial budget, so three
+        // blocked reads cannot turn the fourth call into a prompt.
+        if (verdict.gate === "sensitive-path") {
+          deny(verdict.gate, denyMessage(verdict.gate, verdict.reason), verdict.reason)
+          return
+        }
         // A guard is not approvable, but a session that keeps hitting it is handed
         // to the user instead of holding the line against a retry loop.
         const blocked = recordBlock(state(), fingerprint)

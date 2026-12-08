@@ -6,7 +6,7 @@ Session-scoped permission presets with a Desktop session-header selector and a C
 
 | Mode | Behaviour |
 |---|---|
-| `auto` (自动审批, default) | A three-step cascade. Deterministic classification proves a call safe, catastrophic or a boundary only you may cross; anything it cannot prove goes to a two-stage reviewer; the call comes to you only when the model cannot conclude. Reads, in-workspace edits, `question`, web, subagents, MCP and code mode are allowed without a model. |
+| `auto` (自动审批, default) | A three-step cascade. Deterministic classification proves a call safe, catastrophic or a boundary only you may cross; anything it cannot prove goes to a two-stage reviewer; the call comes to you only when the model cannot conclude. Reads (credential paths excepted), in-workspace edits, `question`, web, subagents, MCP and code mode are allowed without a model. |
 | `full` (完全访问, yolo equivalent) | No rule-level restrictions; still subject to `policies`. Requires confirmation. |
 
 ### Hard rules still win
@@ -61,7 +61,14 @@ Every call runs the same three steps, in this order. The classifier is one file
      `git reset --hard`, `stash drop`, `sudo`, `mkfs`, `chmod 777`, `curl … | bash`, a
      supervision-bypass flag, `gh repo delete`, or a `forbid` prefix rule. A few are authorized by
      your latest request (force push, discarding work, a named IaC stack). Wrappers (`sudo`, `env`,
-     `trap`, `bash -lc`) are unwrapped up to 8 levels; deeper nesting is denied.
+     `trap`, `bash -lc`) are unwrapped up to 8 levels; deeper nesting is denied. A credential path
+     is denied the same way, for every tool: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`,
+     `~/.config/gh`, `~/.config/gcloud`, an env file (`.env`, but not `.env.example`), a
+     private-key or keystore name, `~/.npmrc`, `~/.netrc`, `.git-credentials`, `auth.json`, and the
+     shell-history files. The path is found in an argument, a redirect or a `--flag=value`, so
+     `cat`, `cp`, `curl -T` and `sed` are all blocked, and the block reads the symlink target too.
+     A file-name pattern only counts outside the workspace, so a test fixture named `key.pem` stays
+     readable. This block never escalates to a prompt and cannot be approved.
    - **ask** — a boundary only you may cross: a write outside the workspace, a write to a
      protected file, and changing the permission mode or approving a retry.
    - **unknown** — nothing proved it either way: an opaque script, a custom command, a shell
@@ -251,8 +258,8 @@ default**, because it records command lines; turn it on while you evaluate:
   `unavailable` means the reviewer failed or timed out, not that the action was judged.
 - `gate` names the branch that decided the call: `concrete-allow-rule`, `edit-inside`, `read-only`,
   `routine`, `segments`, `configured-rule`, `trusted`, `plain-shell`, `outside-write`,
-  `scratch-write`, `destructive`, `self-approval`, `reviewer`, `fallback` (denial counters),
-  `review-unavailable`, `user-retry`, `other`.
+  `scratch-write`, `destructive`, `sensitive-path`, `self-approval`, `reviewer`, `fallback`
+  (denial counters), `review-unavailable`, `user-retry`, `other`.
 
 Read it without leaving the terminal:
 
@@ -282,9 +289,9 @@ session metadata (`capsule.permissionMode.approved`), so it survives a reload an
 visible to every plugin instance; switching the mode clears it. The retry itself is logged with
 `gate: "user-retry"`, `source: "user"`.
 
-A destructive hard block (`gate: "destructive"`) and a `forbid` rule (`gate: "configured-rule"`)
-are guards rather than reviews: `allowRetry` returns an empty `commands` list for them and the retry
-stays blocked.
+A destructive hard block (`gate: "destructive"`), a `forbid` rule (`gate: "configured-rule"`) and
+a credential path (`gate: "sensitive-path"`) are guards rather than reviews: `allowRetry` returns an
+empty `commands` list for them and the retry stays blocked.
 
 ### Compared with pi-auto-permissions
 

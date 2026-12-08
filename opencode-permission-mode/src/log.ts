@@ -38,6 +38,7 @@ export type DecisionGate =
   | "segments"
   | "scratch-write"
   | "self-approval"
+  | "sensitive-path"
   | "other"
 
 export type DecisionSource = "deterministic" | "reviewer" | "fallback" | "user"

@@ -20,10 +20,11 @@ import type { Rule } from "./presets.js"
 import { hasSpecificAllow } from "./allow.js"
 import { destructiveGuard } from "./destructive.js"
 import { normalizeCommand, type DecisionGate, type DecisionSource } from "../log.js"
-import { insideWorkspace, isProtectedWrite, resolve, underScratch } from "./paths.js"
+import { insideWorkspace, isProtectedWrite, resolve, sensitivePath, underScratch } from "./paths.js"
 import { isRoutineCommand } from "./routine.js"
 import { matchRule, severity, type PrefixRule, type RuleMatch } from "./rules.js"
 import {
+  commandPaths,
   commandSegments,
   isReadOnlyCommand,
   isReadOnlyInlineScript,
@@ -111,6 +112,10 @@ export function classify(input: ClassifyInput): Verdict {
   }
 
   if (isEdit) {
+    // A credential is not a boundary to cross: reading or writing one is a hard
+    // block, so neither a rule nor an "always" reply can open it.
+    const sensitiveEdit = editTargets.map((target) => sensitivePath(target, root)).find(Boolean)
+    if (sensitiveEdit) return { effect: "deny", gate: "sensitive-path", reason: sensitiveEdit }
     // An "always" reply on a path is the user's decision, so the next attempt at
     // the same file must not ask again.
     const approvedTarget = (target: string) => {
@@ -141,6 +146,14 @@ export function classify(input: ClassifyInput): Verdict {
   }
 
   if (isShell) {
+    // A credential in any argument is a hard block before any other reading of
+    // the line: `cat`, `cp`, `curl -T` and `--token=@file` all name the same
+    // secret, and a rule or an approval must not open the path either.
+    const sensitive = resources
+      .flatMap((resource) => commandPaths(resource))
+      .map((value) => sensitivePath(value, root))
+      .find(Boolean)
+    if (sensitive) return { effect: "deny", gate: "sensitive-path", reason: sensitive }
     // A read-only command cannot change anything: proven by construction.
     if (resources.length > 0 && resources.every((resource) => isReadOnlyShell(resource, settings))) {
       return { effect: "allow", gate: "read-only" }
@@ -241,6 +254,11 @@ export function classify(input: ClassifyInput): Verdict {
     // proved it, so the model judges it rather than a rule guessing.
     return { effect: "unknown" }
   }
+
+  // A read, grep or listing still leaks a secret, so the path is blocked
+  // whatever the tool is called.
+  const sensitiveRead = resources.map((resource) => sensitivePath(resource, root)).find(Boolean)
+  if (sensitiveRead) return { effect: "deny", gate: "sensitive-path", reason: sensitiveRead }
 
   // Every other action (`question`, web, subagents, MCP) changes nothing the
   // workspace boundary protects.

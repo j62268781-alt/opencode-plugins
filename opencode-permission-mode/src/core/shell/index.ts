@@ -13,3 +13,4 @@
 export { isReadOnlyCommand, isReadOnlyInlineScript } from "./readonly.js"
 export { writesOutsideWorkspace, writesProtectedPath } from "./writes.js"
 export { commandSegments, selfApprovalTarget, runsUnknownScript } from "./scripts.js"
+export { commandPaths } from "./sensitive.js"
