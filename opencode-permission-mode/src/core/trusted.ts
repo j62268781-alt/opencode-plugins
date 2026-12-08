@@ -1,5 +1,5 @@
 /**
- * A user-owned allowlist of shell commands that skip the reviewer.
+ * A command the user approved for the session, remembered as a prefix.
  *
  * An entry is a command prefix: `python scripts/build.py` trusts that script with
  * any arguments, but not `python -c '…'`, because the words after the entry are
@@ -8,7 +8,6 @@
  * is consulted, so an entry can only skip a review, never a guard.
  */
 
-const MAX_ENTRIES = 100
 const MAX_ENTRY_LENGTH = 200
 
 /** A command that runs whatever it is given, so a bare entry would trust everything. */
@@ -25,10 +24,6 @@ const BARE_INTERPRETERS = new Set([
 
 /** Shell syntax makes the entry a script rather than a command. */
 const SHELL_SYNTAX = /[;|&<>`$(){}\n\r]/
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 function executableName(word: string): string {
   return word
@@ -48,20 +43,6 @@ function entryWords(value: unknown): string[] | undefined {
   // A single word that runs arbitrary code (`python`, `npm`, `rm`) is a wildcard in disguise.
   if (words.length === 1 && BARE_INTERPRETERS.has(executableName(head))) return undefined
   return words
-}
-
-/** The allowlist from `autoMode.trusted`, with unusable entries dropped. */
-export function trustedCommands(options: unknown): readonly (readonly string[])[] {
-  if (!isRecord(options)) return []
-  const autoMode = isRecord(options.autoMode) ? options.autoMode : undefined
-  const value = autoMode?.trusted
-  if (!Array.isArray(value)) return []
-  const entries: string[][] = []
-  for (const item of value.slice(0, MAX_ENTRIES)) {
-    const words = entryWords(item)
-    if (words) entries.push(words)
-  }
-  return entries
 }
 
 /**

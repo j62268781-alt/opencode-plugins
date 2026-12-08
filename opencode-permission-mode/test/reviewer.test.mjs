@@ -18,7 +18,6 @@ test("the two deadlines are fixed and no option moves them", () => {
   assert.equal(reviewerSettings(undefined).timeoutMs, 30_000)
   assert.equal(reviewerSettings(undefined).stage1TimeoutMs, 10_000)
   const configured = reviewerSettings({
-    autoMode: { limits: { maxTotalDenials: 1 } },
     reviewer: { timeoutMs: 1, stage1TimeoutMs: 1 },
   })
   assert.equal(configured.stage1TimeoutMs, 10_000)

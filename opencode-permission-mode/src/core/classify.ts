@@ -52,9 +52,7 @@ export interface DecisionSettings {
   readonly safeDelete: readonly string[]
   /** `autoMode.scratchPaths`, resolved: a write here crosses no boundary. */
   readonly scratch: readonly string[]
-  /** `autoMode.trusted`: commands the user has already decided to trust. */
-  readonly trusted: readonly (readonly string[])[]
-  /** `autoMode.rules` plus `autoMode.trusted`, matched most restrictive first. */
+  /** `autoMode.rules`, matched most restrictive first. */
   readonly prefixRules: readonly PrefixRule[]
   /** `autoMode.inlineScripts: "read-only"`: a one-liner whose code only reads may skip the reviewer. */
   readonly readOnlyInlineScripts: boolean
@@ -68,7 +66,7 @@ export interface ClassifyInput {
   metadata?: Readonly<Record<string, unknown>>
   /** native rules already attached to the session/agent */
   rules?: readonly Rule[]
-  /** the reviewer settings (safeDelete, scratch roots, trusted prefixes) */
+  /** the user-owned settings */
   settings: DecisionSettings
   /** per-session approvals: prefix entries and whole-line entries */
   approved: { prefixes: readonly (readonly string[])[]; exact: ReadonlySet<string> }
@@ -105,10 +103,10 @@ export function classify(input: ClassifyInput): Verdict {
   const protectedEdit = isEdit && editTargets.some(isProtectedWrite)
   const amend = isShell && resources.some((resource) => /\bgit(?:\.exe)?\s+commit\s+--am/i.test(resource))
 
-  // A concrete native allow rule is the user's own decision, so it proves the
-  // call — except where the rule cannot see what it is allowing: a protected
-  // write, a commit rewrite.
-  if (hasSpecificAllow(rules, action, resources) && !protectedEdit && !amend) {
+  // A concrete native allow rule is the user's own decision. For an edit it
+  // proves the call, except a protected write. For the shell it is consulted
+  // after the guards, below: a rule can skip a review, never a guard.
+  if (isEdit && hasSpecificAllow(rules, action, resources) && !protectedEdit) {
     return { effect: "allow", gate: "concrete-allow-rule" }
   }
 
@@ -186,6 +184,19 @@ export function classify(input: ClassifyInput): Verdict {
     if (ruleWorst?.decision === "prompt-user") {
       return { effect: "ask", gate: "configured-rule", reason: ruleWorst.prefix }
     }
+    // A concrete native allow (an agent permission naming this command) is the
+    // user's own decision. It sits after the destructive, forbid and boundary
+    // checks on purpose: `git push *` must not authorise a force push, and
+    // `echo *` must not authorise a protected write. `amend` was equally hidden
+    // by the first-step check.
+    if (
+      !reviewDestructive &&
+      !protectedShell &&
+      !amend &&
+      hasSpecificAllow(rules, action, resources)
+    ) {
+      return { effect: "allow", gate: "concrete-allow-rule" }
+    }
     // An `allow` rule skips the reviewer, never a guard.
     if (ruleWorst?.decision === "allow" && !reviewDestructive && !protectedShell) {
       return { effect: "allow", gate: "configured-rule" }
@@ -196,7 +207,7 @@ export function classify(input: ClassifyInput): Verdict {
       !protectedShell &&
       resources.length > 0 &&
       resources.every(
-        (resource) => isTrustedCommand(resource, settings.trusted) || isTrustedCommand(resource, approved.prefixes),
+        (resource) => isTrustedCommand(resource, approved.prefixes),
       )
     ) {
       return { effect: "allow", gate: "trusted" }
@@ -218,7 +229,6 @@ export function classify(input: ClassifyInput): Verdict {
     const segmentIsSafe = (segment: string) =>
       isReadOnlyShell(segment, settings) ||
       isRoutineCommand(segment) ||
-      isTrustedCommand(segment, settings.trusted) ||
       isTrustedCommand(segment, approved.prefixes)
     const resourceIsSafe = (resource: string) => {
       const segments = commandSegments(resource)

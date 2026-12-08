@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js"
 import { rulesFor } from "./core/presets.js"
-import { memoryEntry, trustedCommands } from "./core/trusted.js"
+import { memoryEntry } from "./core/trusted.js"
 import { prefixRules } from "./core/rules.js"
 import { scratchRoots } from "./core/paths.js"
 import { classify, type DecisionSettings } from "./core/classify.js"
@@ -76,8 +76,6 @@ export default Plugin.define({
       // Writes under these roots cross the workspace boundary on purpose: build
       // output, a download, a temp file. Empty unless `autoMode.scratchPaths` names them.
       scratch: scratchRoots(autoModeOptions(ctx.options)?.scratchPaths),
-      // A user allowlist for shell commands the reviewer would otherwise judge.
-      trusted: trustedCommands(ctx.options),
       // Prefix rules with a decision, most restrictive wins.
       prefixRules: prefixRules(ctx.options),
       // `autoMode.inlineScripts: "read-only"` lets a `node -e` / `python -c` one-liner

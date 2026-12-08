@@ -41,8 +41,8 @@ broad rule cannot; see below.
   - tool-level `Bash` / `Bash(*)` / `Bash()` or `Monitor`;
   - an interpreter with a wildcard: `python`, `python:*`, `python *`, `node -e *`, `npm run *`,
     `/usr/bin/python3 *`, and the rest of Qwen's interpreter list.
-- A command prefix from `autoMode.trusted` or an `allow` entry in `autoMode.rules`, and an exact
-  command or path you already approved with **always** — again your own decisions, never a guard.
+- An `allow` entry in `autoMode.rules`, and an exact command or path you already approved with
+  **always** — again your own decisions, never a guard.
 
 Anything else is `unknown`: a custom command (`git push`, `git commit`, `npm ls`), an opaque
 script (an interpreter, a package manager, `./deploy.sh`, `rg --pre`, `find -exec`), a shell write
@@ -141,24 +141,24 @@ redacted.
 
 Configure the gate in an `autoMode` block and the models in `reviewer`:
 
-- `autoMode.trusted` is a prefix list of commands you trust: `"python scripts/build.py"` trusts that
-  file with any arguments, `"npm test"` trusts the test script, and `"./scripts/lint.sh"` trusts a
-  project command. Matching compares whole words, so `npm test` never matches `npm testx`. A
-  single-word entry that runs arbitrary code (`python`, `node`, `npm`, `rm`, `sudo`) is dropped, and
-  the list is consulted only after destructive actions, boundary writes and protected writes are
-  decided — it can skip a review, never a guard.
-- `autoMode.rules` is Codex's exec-policy shape: `{ "prefix": ["git", "push"], "decision": "prompt-user" }`.
-  Whole words only, the most restrictive of the matching rules wins, and `allow` is dropped when its
-  prefix is a bare interpreter (`python`, `npm`, `rm`). `trusted` is the allow-only shorthand, so the
-  two forms can be mixed. `forbid` denies, `prompt-user` asks, `allow` proves the call.
+- `autoMode.rules` uses the same shape as OpenCode's native permissions, so one rule can move
+  between the two tables: `{ "action": "shell", "resource": "git push", "effect": "prompt-user" }`.
+  `action` may be omitted (it defaults to the shell; `shell`, `bash` and `*` are accepted).
+  `resource` is a command prefix, not a glob: every word must match and the arguments after it are
+  free, which a trailing ` *` spells the native way. Any other `*` is refused, as are shell syntax
+  and a single-word `allow` whose command is a bare interpreter (`python`, `npm`, `rm`).
+  `effect` is `allow`, `prompt-user` or `forbid`, and the most restrictive match wins. Matching
+  compares whole words, so `npm test` never matches `npm testx`. An `allow` rule is consulted only
+  after destructive actions, boundary writes and protected writes are decided — a rule can skip a
+  review, never a guard.
 - A command you approve with **always** — or a path you approve that way — is remembered for the
   rest of the session and is allowed when it repeats. A plain command matches by whole-word prefix
   (`npm test` also covers `npm test -- --watch`); a command with quotes, redirects or a pipeline,
   and a file path, match by value. The list lives in the session
   (`capsule.permissionMode.approved`), survives a reload and a resume, and is cleared when you
-  switch modes; use `autoMode.trusted` for a rule that outlives the session.
-- **A project's own commands are written with OpenCode's rule shape**, not as plugin options. A
-  concrete `allow` is your own decision, so one line opens `make test` or `npm run dev`:
+  switch modes; use `autoMode.rules` for a rule that outlives the session.
+- **OpenCode's own permission rules sit in front of the gate.** A concrete native `allow` is your
+  own decision, so one line as an agent `permissions` entry opens `make test` or `npm run dev`:
 
   ```jsonc
   "permissions": [
@@ -168,10 +168,11 @@ Configure the gate in an `autoMode` block and the models in `reviewer`:
   ```
 
   A rule ending in ` *` also matches the command without arguments, the last matching rule wins, and
-  `deny` outranks everything the gate would do. Write narrow allows: a `"resource": "*", "effect":
-  "ask"` rule turns every shell call into a prompt and matches the tool-level rule OpenCode already
-  has. `deny` / `ask` rules are decided before the classifier; a broad `allow` cannot bypass a
-  protected write or a destructive block.
+  `deny` outranks everything the gate would do. Write narrow allows: `git *` and `gh *` are broad
+  enough to hide a guard, so the plugin still runs the destructive, protected-write and outside-write
+  checks before it honours a native `allow`. `deny` / `ask` rules are decided by OpenCode before the
+  classifier runs. `autoMode.rules` is the same shape with one deliberate difference: it is a fast
+  lane after the guards, so it cannot open a catastrophe — prefer it for allow rules.
 - `autoMode.inlineScripts` decides whether `node -e`, `node -p` and `python -c`/`python - <<EOF`
   programs are checked instead of always reviewed. `"read-only"` lets an inline program that names no
   write, child-process or network call pass the read-only gate; anything that mentions one, and any
@@ -195,10 +196,11 @@ Configure the gate in an `autoMode` block and the models in `reviewer`:
 ```jsonc
 "autoMode": {
   "scratchPaths": ["$TMPDIR", "/tmp"],
-  "trusted": ["npm test", "python scripts/build.py"],
   "rules": [
-    { "prefix": ["git", "push"], "decision": "prompt-user" },
-    { "prefix": ["terraform", "destroy"], "decision": "forbid" }
+    { "resource": "python scripts/build.py", "effect": "allow" },
+    { "resource": "npm test", "effect": "allow" },
+    { "resource": "git push", "effect": "prompt-user" },
+    { "resource": "terraform destroy", "effect": "forbid" }
   ]
 },
 "reviewer": {
@@ -222,7 +224,7 @@ list it: the plugin routes it by id, so `reviewer.stage1` can name a model the U
 ### Denial log and retry
 
 The log answers one question with data instead of guesswork: which commands keep costing you a
-review or an approval, and which are safe enough to add to `autoMode.trusted`? It is **off by
+review or an approval, and which are safe enough to add to `autoMode.rules`? It is **off by
 default**, because it records command lines; turn it on while you evaluate:
 
 ```jsonc
@@ -257,12 +259,13 @@ Read it without leaving the terminal:
 ```bash
 # newest last
 opencode api post /api/rpc/permission-mode/recent --data '{"input":{"limit":50,"denialsOnly":true}}'
-# grouped by command prefix, with the candidates for autoMode.trusted
+# grouped by command prefix, with the candidates for autoMode.rules
 opencode api post /api/rpc/permission-mode/stats --data '{"input":{}}'
 ```
 
 `stats.candidates` lists commands that were asked at least once, approved at least once, and never
-denied — the shortlist for `autoMode.trusted`. `npm install` standing there means the installs you
+denied — the shortlist for `autoMode.rules`, written as
+`{ "resource": "<prefix>", "effect": "allow" }`. `npm install` standing there means the installs you
 approved can skip the reviewer; a command with any `deny` never appears.
 
 Approve a logged decision for the rest of the session:
@@ -273,7 +276,7 @@ opencode api post /api/rpc/permission-mode/allowRetry \
 ```
 
 The exact commands become trusted for that session (the `always` reply and this call share one
-list), so a retry no longer asks — including lines a trusted prefix cannot express, such as a
+list), so a retry no longer asks — including lines a rules prefix cannot express, such as a
 redirect or a pipeline, which are matched against the whole command. The approval is written to the
 session metadata (`capsule.permissionMode.approved`), so it survives a reload and a resume and is
 visible to every plugin instance; switching the mode clears it. The retry itself is logged with
@@ -330,7 +333,7 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
   - `allow.ts` — concrete allow-rule matching and broad-rule rejection
   - `routine.ts` — the built-in routine build/test command table
   - `rules.ts` — prefix-rule parsing and matching
-  - `trusted.ts` — the trusted-prefix allowlist and remembered-command entries
+  - `trusted.ts` — remembered-command entries and the prefix matcher used for them
 - `src/review/` — the model layer:
   - `review.ts` — the two-stage reviewer: model selection, route cache, stage-1/stage-2 calls, timeouts and the reviewer provenance
   - `reviewer.ts` — bounded context, action projection, redaction, two-stage settings, stage-2 reason parsing, System One detection
@@ -373,8 +376,7 @@ at all. Every other key is an optional override, listed in the table below.
 - `scratchPaths` and `safeDelete` only widen two boundary lists; leave them out for the defaults.
 - `reviewer.stage1` / `stage2` name the models for the calls the code could not decide. Without them
   the session model is used, so a config can be as short as `{ "defaultMode": "auto" }`.
-- `autoMode.trusted` and `autoMode.rules` are allowlists and prefix rules for commands you have
-  already decided to trust. They are optional by design: they can prove a call safe or pin a
+- `autoMode.rules` is the allowlist and prefix table for commands you have already decided to trust. They are optional by design: they can prove a call safe or pin a
   boundary, but they never cross a guard.
 - `autoMode.inlineScripts`, `safeDelete` and `scratchPaths` are the three exceptions to the fixed
   gate that are worth configuring per machine.
@@ -392,8 +394,7 @@ not be able to widen them. A new session starts in `defaultMode` when nothing wa
 | `reviewer.stage2` | `{ provider, id, variant?, type?, reasoningEffort? }` | session model | Preferred model for the stage-2 review and the fallback stage-1 pass; called as chat unless it is a System One model. |
 | `reviewer.stage1` | `{ provider, id, variant?, type?, reasoningEffort? }` | — | Preferred model for the stage-1 pass. A System One model is called through the decisions API; any other model is called as chat. |
 | `reviewer.contextTurns` | number 1–8 | `5` | Recent **user** turns given to the reviewer. |
-| `autoMode.trusted` | string[] | `[]` | Command prefixes that skip the reviewer, e.g. `"python scripts/build.py"` or `"npm test"`. A bare interpreter (`python`, `npm`, `rm`) is dropped, and destructive actions, protected writes and outside writes are still decided first. |
-| `autoMode.rules` | `{ prefix: string[], decision }[]` | `[]` | Prefix rules with `allow`, `prompt-user` or `forbid`; the most restrictive match wins. `trusted` is the allow-only shorthand. A rule never crosses a forbidden action, a protected write or an outside write. |
+| `autoMode.rules` | `{ action?, resource, effect }[]` | `[]` | Prefix rules in OpenCode's permission shape: `resource` is a command prefix (`"npm test"`, or `"docker compose up *"` for the native spelling), `action` may be omitted, and `effect` is `allow`, `prompt-user` or `forbid`; the most restrictive match wins. A wildcard other than the trailing ` *`, shell syntax and a bare-interpreter `allow` are dropped. A rule never crosses a forbidden action, a protected write or an outside write. |
 | `autoMode.inlineScripts` | `"off"` \| `"read-only"` | `"off"` | Check `node -e`, `node -p` and `python -c`/`python - <<EOF` programs against a write / child-process / network deny list instead of always reviewing them. `"read-only"` lets a program that mentions none of those pass the read-only gate. |
 | `autoMode.safeDelete` | string[] | `[]` | Extra directory names whose forced deletion is routine, on top of the built-in `node_modules`, `dist`, `build`, `.next`, `coverage`, `tmp`, `out`, `target`, `.cache`, `.turbo`, `.parcel-cache`, `storybook-static`, `vendor`, and anything under `/tmp/`. A target containing `..`, or any other path, still reaches the reviewer. |
 | `autoMode.scratchPaths` | string[] | `[]` | Directories outside the workspace where a write is scratch, not a boundary crossing. `$TMPDIR`, `$TMP` and `~` are expanded; `/`, the home directory and its ancestors are dropped. A path that resolves out of the root, and any other outside target, still asks. |

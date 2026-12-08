@@ -1,11 +1,19 @@
 /**
- * Prefix rules, modelled on Codex's execpolicy: a rule is a command prefix plus a
- * decision, and when several rules match the most restrictive decision wins.
+ * Prefix rules, written in the shape of OpenCode's native permissions so one
+ * mental model covers both: `{ action, resource, effect }`.
  *
- * `allow` is the only decision a user should normally write; `prompt-user` and
- * `forbid` exist so a project can pin a boundary without code changes. Destructive
- * actions, protected writes and outside writes are still decided before an allow
- * rule is consulted, so a rule can skip a review, never a guard.
+ * `resource` is a command prefix, not a glob. Every word must match exactly and
+ * the arguments after it are free. A trailing ` *` is how native permissions
+ * spell "arguments may follow", and is accepted; any other `*` is refused,
+ * because `git *` is exactly how a broad glob hides a guard. `action` defaults
+ * to `shell` and may be omitted; `shell`, `bash` and `*` are accepted so a
+ * native rule can be pasted unchanged.
+ *
+ * `effect` carries the plugin's decisions: `allow`, `prompt-user` or `forbid`.
+ * `allow` is the only effect a user should normally write; the other two pin a
+ * boundary without code changes. When several rules match, the most restrictive
+ * wins. Destructive actions, protected writes and outside writes are decided
+ * before an `allow` is consulted, so a rule can skip a review, never a guard.
  */
 
 export type RuleDecision = "allow" | "prompt-user" | "forbid"
@@ -18,6 +26,9 @@ export interface PrefixRule {
 const MAX_RULES = 100
 const MAX_PREFIX = 6
 const SHELL_SYNTAX = /[;|&<>`$(){}\n\r]/
+
+/** The actions this table speaks for. Native rules for other actions are ignored. */
+const SHELL_ACTIONS = new Set(["shell", "bash", "*"])
 
 /** A one-word entry that runs arbitrary code would allow everything it is given. */
 const BARE_INTERPRETERS = new Set([
@@ -48,16 +59,24 @@ function executableName(word: string): string {
 /** One rule from config, or undefined when it would trust more than the user can see. */
 function parseRule(value: unknown): PrefixRule | undefined {
   if (!isRecord(value)) return undefined
-  const decision = value.decision
+  const decision = value.effect
   if (decision !== "allow" && decision !== "prompt-user" && decision !== "forbid") return undefined
-  const raw = value.prefix
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_PREFIX) return undefined
-  const prefix: string[] = []
-  for (const item of raw) {
-    if (typeof item !== "string") return undefined
-    const word = item.trim()
-    if (!word || SHELL_SYNTAX.test(word)) return undefined
-    prefix.push(word)
+  // The action is redundant for a plugin that only gates the shell, but keeping
+  // it means a native permission entry can be copied over verbatim.
+  if (value.action !== undefined) {
+    if (typeof value.action !== "string" || !SHELL_ACTIONS.has(value.action.toLowerCase())) return undefined
+  }
+  if (typeof value.resource !== "string") return undefined
+  // `git push *` is native spelling for "arguments may follow"; the prefix
+  // matcher already ignores them, so the trailing wildcard is stripped.
+  const text = value.resource.trim().replace(/\s+/g, " ").replace(/\s+\*$/, "")
+  if (!text) return undefined
+  const prefix = text.split(" ")
+  if (prefix.length === 0 || prefix.length > MAX_PREFIX) return undefined
+  for (const word of prefix) {
+    // A wildcard anywhere else, or shell syntax, is a pattern the prefix matcher
+    // cannot honour; silently accepting it would trust more than it reads.
+    if (!word || SHELL_SYNTAX.test(word) || word.includes("*")) return undefined
   }
   // A bare interpreter turns an allow rule into a wildcard.
   if (decision === "allow" && prefix.length === 1 && BARE_INTERPRETERS.has(executableName(prefix[0]!))) {
@@ -66,26 +85,16 @@ function parseRule(value: unknown): PrefixRule | undefined {
   return { prefix, decision }
 }
 
-/** `autoMode.rules`, newest form; `autoMode.trusted` is the allow-only shorthand. */
+/** `autoMode.rules`, with unusable entries dropped. */
 export function prefixRules(options: unknown): readonly PrefixRule[] {
   if (!isRecord(options)) return []
   const autoMode = isRecord(options.autoMode) ? options.autoMode : undefined
-  const rules: PrefixRule[] = []
   const raw = autoMode?.rules
-  if (Array.isArray(raw)) {
-    for (const item of raw.slice(0, MAX_RULES)) {
-      const rule = parseRule(item)
-      if (rule) rules.push(rule)
-    }
-  }
-  const trusted = autoMode?.trusted
-  if (Array.isArray(trusted)) {
-    for (const item of trusted.slice(0, MAX_RULES)) {
-      if (typeof item !== "string") continue
-      const words = item.trim().replace(/\s+/g, " ").split(" ")
-      const rule = parseRule({ prefix: words, decision: "allow" })
-      if (rule && !rules.some((known) => known.prefix.join(" ") === rule.prefix.join(" "))) rules.push(rule)
-    }
+  if (!Array.isArray(raw)) return []
+  const rules: PrefixRule[] = []
+  for (const item of raw.slice(0, MAX_RULES)) {
+    const rule = parseRule(item)
+    if (rule) rules.push(rule)
   }
   return rules
 }

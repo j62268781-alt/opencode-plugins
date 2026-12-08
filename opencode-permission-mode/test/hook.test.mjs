@@ -589,6 +589,33 @@ test("native ask rules are never widened by auto", async () => {
   assert.equal(await reviewed(hook, calls, "shell", ["rm -rf ./tmp"], "ask"), "ask")
 })
 
+const nativePermissions = async (permissions, extra = {}) =>
+  setup("auto", { ...extra, agents: [{ id: "build", permissions }] })
+
+test("a native allow rule is honoured, but only after the guards", async () => {
+  const allowed = await nativePermissions([{ action: "shell", resource: "echo *", effect: "allow" }])
+  assert.equal((await outcome(allowed.hook, "shell", ["echo hi"])).effect, "allow")
+
+  // `git push *` is the broad glob a native permission makes easy to write. It
+  // must not reach past the force-push guard.
+  const forcePush = await nativePermissions([{ action: "shell", resource: "git push *", effect: "allow" }])
+  assert.equal((await outcome(forcePush.hook, "shell", ["git push --force origin main"])).effect, "deny")
+
+  // Nor past a protected write, which the model judges.
+  const protectedWrite = await nativePermissions([{ action: "shell", resource: "echo *", effect: "allow" }], { noModel: true })
+  assert.equal((await outcome(protectedWrite.hook, "shell", ["echo x >> package.json"])).effect, "ask")
+})
+
+test("a configured forbid outranks a native allow", async () => {
+  const { hook } = await nativePermissions(
+    [{ action: "shell", resource: "git push *", effect: "allow" }],
+    { options: { autoMode: { rules: [{ resource: "git push", effect: "forbid" }] } } },
+  )
+  const input = await outcome(hook, "shell", ["git push origin main"])
+  assert.equal(input.effect, "deny")
+  assert.match(input.message, /configured rule/)
+})
+
 // ── Reviewer, reached only when a shell command runs an opaque script ───────
 
 test("a review block is final after stage 2", async () => {
@@ -1249,13 +1276,20 @@ test("Windows deleters match flags as tokens, not as substrings", () => {
   assert.equal(effect("Get-ChildItem -Force"), undefined)
 })
 
-test("a trusted command skips the reviewer but never a guard", async () => {
+test("an allow rule skips the reviewer but never a guard", async () => {
   const { hook, calls } = await setup("auto", {
-    options: { autoMode: { trusted: ["node app.js", "Set-Content"] } },
+    options: {
+      autoMode: {
+        rules: [
+          { resource: "node app.js", effect: "allow" },
+          { resource: "Set-Content", effect: "allow" },
+        ],
+      },
+    },
   })
   assert.equal(await reviewed(hook, calls, "shell", ["node app.js"]), "allow")
   assert.equal(await reviewed(hook, calls, "shell", ["node other.js"]), "reviewer")
-  // A protected write still goes to the reviewer even when its cmdlet is trusted.
+  // A protected write still goes to the reviewer even when its cmdlet is allowed.
   assert.equal(await reviewed(hook, calls, "shell", ["Set-Content -Path package.json -Value x"]), "reviewer")
 })
 
@@ -1297,9 +1331,9 @@ test("a configured allow rule skips the reviewer, and forbid wins", async () => 
     options: {
       autoMode: {
         rules: [
-          { prefix: ["node", "app.js"], decision: "allow" },
-          { prefix: ["git", "push"], decision: "prompt-user" },
-          { prefix: ["terraform", "destroy"], decision: "forbid" },
+          { resource: "node app.js", effect: "allow" },
+          { resource: "git push", effect: "prompt-user" },
+          { resource: "terraform destroy", effect: "forbid" },
         ],
       },
     },
