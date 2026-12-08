@@ -24,8 +24,7 @@ export function parseCard(code: string): CardPayload | undefined {
   }
 }
 
-export function TeamCard(props: { payload: CardPayload; approveLabel: string; t: Translator; onApprove(): Promise<void> }) {
-  const done = () => (props.payload.tasks ?? []).filter((t) => t.status === "completed").length;
+export function TeamCard(props: { payload: CardPayload; approveLabel: string; t: Translator; onApprove(): Promise<void> }) {  const done = () => (props.payload.tasks ?? []).filter((t) => t.status === "completed").length;
   return (
     <div class="at-card" style={{ padding: "10px 12px", "border-radius": "10px", border: "1px solid var(--at-st-claimed-border)", background: "var(--at-bg-card)", color: "var(--at-text)", "font-size": "12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
       <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
@@ -57,6 +56,48 @@ export function TeamCard(props: { payload: CardPayload; approveLabel: string; t:
         <button type="button" class="at-btn" style={{ "align-self": "flex-start" }} onClick={() => void props.onApprove()}>
           ▶ {props.approveLabel}
         </button>
+      </Show>
+    </div>
+  );
+}
+
+export interface TaskNoticePayload {
+  team?: string;
+  taskId: string;
+  attemptId?: string;
+  subject?: string;
+}
+
+export function parseTaskNotice(code: string): TaskNoticePayload | undefined {
+  try {
+    const start = code.indexOf("{");
+    const end = code.lastIndexOf("}");
+    if (start < 0 || end <= start) return undefined;
+    const value = JSON.parse(code.slice(start, end + 1)) as TaskNoticePayload;
+    return typeof value.taskId === "string" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A dispatched task, drawn as a notice: which task, for which team, and the attempt to keep. */
+export function TaskNotice(props: { payload: TaskNoticePayload; t: Translator }) {
+  return (
+    <div class="at-notice">
+      <div class="at-notice-head">
+        <span class="at-title">{props.t("assign.title")}</span>
+        <Show when={props.payload.team}>
+          <span class="at-notice-team">{props.payload.team}</span>
+        </Show>
+      </div>
+      <div class="at-notice-task">
+        <span class="at-notice-id">{props.payload.taskId}</span>
+        <span class="at-notice-subject">{props.payload.subject}</span>
+      </div>
+      <Show when={props.payload.attemptId}>
+        <div class="at-notice-attempt" title={props.payload.attemptId}>
+          {props.t("assign.attempt")} · {props.payload.attemptId}
+        </div>
       </Show>
     </div>
   );

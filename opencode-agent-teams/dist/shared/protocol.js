@@ -71,11 +71,15 @@ Do not start work until the scheduler or captain assigns a task in this turn.`;
 export function assignmentPrompt(input) {
     const lines = [];
     lines.push(`AgentTeams task assignment — team "${input.teamName}"`);
-    lines.push(`task_id: ${input.taskId}`);
-    lines.push(`attempt_id: ${input.attemptId} (present this on every agent_teams_update_task call)`);
+    // The machine-readable part is a fenced block so the transcript can draw it as a
+    // notice instead of a wall of `key: value` lines. The model reads it as text either way.
+    lines.push("");
+    lines.push(`\`\`\`${TASK_NOTICE_LANGUAGE}`);
+    lines.push(JSON.stringify({ team: input.teamName, taskId: input.taskId, attemptId: input.attemptId, subject: input.subject }, null, 2));
+    lines.push("```");
+    lines.push("");
     if (input.teamDescription)
         lines.push(`team goal: ${input.teamDescription}`);
-    lines.push(`subject: ${input.subject}`);
     if (input.description)
         lines.push(`description: ${input.description}`);
     if (input.kind)
@@ -104,3 +108,5 @@ export function assignmentPrompt(input) {
 export const MAIL_PROMPT_PREFIX = "AgentTeams inbox delivery: ";
 /** ```agent-teams fenced block the captain prints for the transcript card. */
 export const CARD_LANGUAGE = "agent-teams";
+/** ```agent-teams-task fenced block inside a task assignment notice. */
+export const TASK_NOTICE_LANGUAGE = "agent-teams-task";

@@ -20,9 +20,9 @@ import { CodeBlock, CodeBlockAction, Command, ComposerPill, MenuItem, Panel, Plu
 import themeCss from "./gui/theme.css?inline";
 import { store, startStore, teamsIn, bindWorkspace, approveTeam } from "./gui/store.ts";
 import { DagView, MailView_, Overview } from "./gui/ActivityPanel.tsx";
-import { TeamCard, parseCard } from "./gui/TeamCard.tsx";
+import { TaskNotice, TeamCard, parseCard, parseTaskNotice } from "./gui/TeamCard.tsx";
 import { createT } from "./gui/locales.ts";
-import { CARD_LANGUAGE } from "./shared/protocol.ts";
+import { CARD_LANGUAGE, TASK_NOTICE_LANGUAGE } from "./shared/protocol.ts";
 import type { TeamSummary } from "./shared/rpc.ts";
 
 type View = "overview" | "dag" | "mail";
@@ -218,6 +218,17 @@ export default Plugin.define({
         const payload = parseCard(props.code);
         if (!payload) return;
         return <TeamCard payload={payload} approveLabel={t("approve")} t={t} onApprove={() => approveCard(props)} />;
+      },
+    });
+
+    // Task assignments arrive as member-session prompts; draw the machine-readable
+    // part as a notice so the transcript does not show four lines of key: value.
+    ctx.add(CodeBlock, {
+      languages: [TASK_NOTICE_LANGUAGE],
+      render: (props) => {
+        const payload = parseTaskNotice(props.code);
+        if (!payload) return;
+        return <TaskNotice payload={payload} t={t} />;
       },
     });
 

@@ -101,7 +101,9 @@ assert.equal(state.tasks[0].status, "claimed", "t1 dispatched by the scheduler")
 assert.equal(state.tasks[0].assignee, "frontend");
 const frontend = memberSession("frontend");
 assert.equal(assignmentsTo(frontend).length, 1);
-assert.match(assignmentsTo(frontend)[0].text, /task_id: t1/);
+assert.match(assignmentsTo(frontend)[0].text, /```agent-teams-task/);
+assert.match(assignmentsTo(frontend)[0].text, /"taskId": "t1"/);
+assert.match(assignmentsTo(frontend)[0].text, /"attemptId": "/);
 assert.equal((await rpcHandlers.list({}, rpcCtx())).teams[0].active, true);
 
 // stale attempt fencing

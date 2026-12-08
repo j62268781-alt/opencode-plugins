@@ -528,3 +528,73 @@
   background: linear-gradient(90deg, var(--at-accent), var(--at-st-completed));
   transition: width 0.3s;
 }
+
+/* Task assignment notice: the prompt a member gets when work is handed to it.
+   Rendered from the ```agent-teams-task fence so the transcript shows a card
+   instead of four lines of key: value. */
+.at-notice {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--at-border);
+  border-radius: 10px;
+  background: var(--at-panel-card-bg);
+  color: var(--at-text);
+  font-size: 12px;
+}
+
+.at-notice-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.at-notice-team {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--at-text-muted);
+  font-size: 11px;
+}
+
+.at-notice-task {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.at-notice-id {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  min-width: 26px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--at-bg-row);
+  color: var(--at-text-muted);
+  font-family: var(--at-mono-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.at-notice-subject {
+  min-width: 0;
+  font-weight: 600;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.at-notice-attempt {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--at-text-faint);
+  font-size: 10px;
+  font-family: var(--at-mono-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
