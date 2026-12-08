@@ -18,6 +18,10 @@
   --at-text-faint: var(--v2-text-text-faint, #9ca3af);
   --at-accent: var(--v2-text-text-accent, #3b82f6);
   --at-accent-bg: var(--v2-background-bg-accent, rgba(59, 130, 246, 0.1));
+  /* one title tier for every card heading (team name, section titles, transcript card) */
+  --at-title-size: 13px;
+  --at-title-weight: 600;
+  --at-title-line: 18px;
   /* task states (fg / tinted bg / border) */
   --at-st-pending: var(--v2-text-text-faint, #8b8b8b);
   --at-st-pending-bg: transparent;
@@ -170,14 +174,22 @@
   gap: 6px;
 }
 
+/* Card titles all sit on one tier: same size, weight and line box, whether the
+   title is the team name or a section heading (panel *and* transcript card).
+   The fallbacks matter: a title rendered outside .at-root/.at-card would other-
+   wise silently drop to the UA default (16px/400). */
+.at-title {
+  font-size: var(--at-title-size, 13px);
+  font-weight: var(--at-title-weight, 600);
+  line-height: var(--at-title-line, 18px);
+}
+
 .at-card-heading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 14px;
-  line-height: 20px;
 }
 
 .at-team-status {
@@ -190,27 +202,67 @@
 
 .at-section-title {
   margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 18px;
 }
 
 .at-panel-message {
   color: var(--at-text-muted);
 }
 
-.at-member-row,
 .at-task-row {
   gap: 8px;
   padding: 8px 0;
 }
 
-/* Roster row: stacked name/role + status tag. Every cell may shrink, so a long
-   role truncates with an ellipsis instead of squeezing the member name. */
-.at-member-row {
-  display: flex;
+/* Roster: auto-filling grid (150px target tracks) so a 360px panel shows two
+   columns and wider panels show more. The `clamp` only lowers the track floor
+   when the container is too narrow for two 150px tracks (a 360px panel loses
+   ~15px to its scrollbar), so two columns survive instead of collapsing to one.
+   No row dividers — each cell owns its rounded surface. */
+.at-member-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(clamp(110px, calc((100% - 6px) / 2), 150px), 1fr));
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.at-member-cell {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
   align-items: center;
+  column-gap: 6px;
+  row-gap: 2px;
   min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+/* Hover is background-only: no padding/border change, so the cell rect is stable. */
+.at-member-cell:hover {
+  background: var(--at-bg-row);
+}
+
+/* Flatten the shared name/role stack so the name and its tag share row 1 and the
+   role spans row 2. Long text still truncates: both tracks can shrink. */
+.at-member-cell .at-member-main {
+  display: contents;
+}
+
+.at-member-cell .at-member-name {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.at-member-cell .at-member-tag {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+.at-member-cell .at-member-role {
+  grid-column: 1 / -1;
+  grid-row: 2;
 }
 
 .at-member-main {
@@ -282,31 +334,14 @@
   line-height: 14px;
 }
 
-/* Task row: fixed id column, content column (subject + meta + output share one
-   left edge), status column. Grid keeps every row's subject aligned no matter
-   whether the id reads t1 or t10. */
+/* Task row: content column (subject + meta + output share one left edge, flush
+   with the section title) and a status column. No id badge — the task id is
+   panel chrome the user does not need in the list. */
 .at-task-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   min-width: 0;
-}
-
-.at-task-id {
-  box-sizing: border-box;
-  display: inline-block;
-  min-width: 26px;
-  padding: 0 4px;
-  border: 1px solid var(--at-border);
-  border-radius: 4px;
-  background: var(--at-bg-row);
-  color: var(--at-text-muted);
-  font-family: var(--v2-text-font-mono, ui-monospace, monospace);
-  font-variant-numeric: tabular-nums;
-  font-size: 10px;
-  line-height: 16px;
-  text-align: center;
-  white-space: nowrap;
 }
 
 .at-task-subject {
@@ -335,11 +370,43 @@
   overflow-wrap: anywhere;
 }
 
-.at-section-title + :is(.at-member-row, .at-task-row) {
+/* Long outputs would swamp the list: collapsed to three lines until expanded. */
+.at-task-output[data-collapsed="true"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.at-task-toggle {
+  display: block;
+  width: fit-content;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--at-accent);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.at-task-toggle:hover {
+  text-decoration: underline;
+}
+
+.at-task-toggle:focus-visible {
+  outline: 1px solid var(--at-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.at-section-title + .at-task-row {
   padding-block-start: 4px;
 }
 
-.at-member-row + .at-member-row,
 .at-task-row + .at-task-row {
   border-top: 1px solid var(--at-border);
 }
@@ -351,7 +418,7 @@
 /* Compact task line inside the transcript team card (same columns as the panel). */
 .at-task-line {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 8px;
   min-width: 0;

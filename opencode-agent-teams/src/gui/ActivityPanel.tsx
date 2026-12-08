@@ -1,5 +1,5 @@
 /** Activity panel: team overview + roster, DAG view, mailbox feed. Solid components. */
-import { For, Show, Switch, Match, createMemo } from "solid-js";
+import { For, Show, Switch, Match, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import type { TaskView, TeamView } from "./store.ts";
 import { memberStatusKey, taskStatusKey, type createT } from "./locales.ts";
 
@@ -68,7 +68,7 @@ export function Overview(props: { team: TeamView; t: T; onApprove(id: string): P
     <div class="at-stack at-overview">
       <section class="at-panel-card at-stack">
         <div class="at-card-heading">
-          <strong>{props.team.name}</strong>
+          <strong class="at-title">{props.team.name}</strong>
           <span class="at-team-status">
             <Switch>
               <Match when={props.team.phase === "staged"}>{props.t("status.staged")}</Match>
@@ -93,13 +93,15 @@ export function Overview(props: { team: TeamView; t: T; onApprove(id: string): P
         </Show>
       </section>
       <section class="at-panel-card">
-        <h3 class="at-section-title">{props.t("members")}</h3>
-        <For each={props.team.members}>
-          {(member) => <MemberRow member={member} t={props.t} />}
-        </For>
+        <h3 class="at-section-title at-title">{props.t("members")}</h3>
+        <div class="at-member-grid">
+          <For each={props.team.members}>
+            {(member) => <MemberRow member={member} t={props.t} />}
+          </For>
+        </div>
       </section>
       <section class="at-panel-card">
-        <h3 class="at-section-title">{props.t("tasks")}</h3>
+        <h3 class="at-section-title at-title">{props.t("tasks")}</h3>
         <For each={props.team.tasks}>{(task) => <TaskRow task={task} t={props.t} />}</For>
       </section>
     </div>
@@ -107,9 +109,44 @@ export function Overview(props: { team: TeamView; t: T; onApprove(id: string): P
 }
 
 function TaskRow(props: { task: TaskView; t: T }) {
+  const [expanded, setExpanded] = createSignal(false);
+  // Only a really clipped body gets a toggle: a one-line result must not offer a
+  // "show more" that changes nothing.
+  const [clipped, setClipped] = createSignal(false);
+  // Stable id so the toggle can point aria-controls at the body it expands.
+  const outputId = `task-output-${props.task.id}`;
+  let output: HTMLDivElement | undefined;
+  let observer: ResizeObserver | undefined;
+
+  const measure = () => {
+    const el = output;
+    // While expanded the clamp is gone, so the measurement is meaningless; keep
+    // the toggle so the user can fold the body back down.
+    if (!el || expanded()) return;
+    setClipped(el.scrollHeight > el.clientHeight + 1);
+  };
+
+  // Runs after the DOM is patched, so it sees the collapsed clamp.
+  createEffect(() => {
+    props.task.output;
+    expanded();
+    measure();
+  });
+
+  // Follow panel/column width changes: the same text may clip at 360px and fit
+  // at 420px.
+  onMount(() => {
+    if (!output || typeof ResizeObserver === "undefined") return;
+    observer = new ResizeObserver(() => {
+      // Collapsing also resizes the box; re-measuring after the clamp is back.
+      measure();
+    });
+    observer.observe(output);
+    onCleanup(() => observer?.disconnect());
+  });
+
   return (
     <div class="at-task-row">
-      <span class="at-task-id">{props.task.id}</span>
       <div class="at-task-text">
         <div class="at-task-subject">
           {props.task.subject}
@@ -121,7 +158,21 @@ function TaskRow(props: { task: TaskView; t: T }) {
           </Show>
         </div>
         <Show when={props.task.output}>
-          <div class="at-task-output">{props.task.output}</div>
+          <div class="at-task-output" id={outputId} data-collapsed={!expanded()} ref={(el) => (output = el)}>
+            {props.task.output}
+          </div>
+          <Show when={clipped() || expanded()}>
+            <button
+              type="button"
+              class="at-task-toggle"
+              aria-expanded={expanded()}
+              aria-controls={outputId}
+              aria-label={expanded() ? props.t("task.collapseFor", { subject: props.task.subject }) : props.t("task.expandFor", { subject: props.task.subject })}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded() ? props.t("task.collapse") : props.t("task.expand")}
+            </button>
+          </Show>
         </Show>
       </div>
       <Pill status={props.task.status} t={props.t} />
@@ -150,10 +201,10 @@ function MemberFacts(props: { member: MemberLike; t: T }) {
   );
 }
 
-/** Roster row in the team panel. */
+/** Roster cell in the team panel: one grid track, hover-highlighted as a unit. */
 export function MemberRow(props: { member: MemberLike; t: T }) {
   return (
-    <div class="at-member-row">
+    <div class="at-member-cell">
       <MemberFacts member={props.member} t={props.t} />
     </div>
   );

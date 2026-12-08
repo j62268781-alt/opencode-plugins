@@ -29,7 +29,7 @@ export function TeamCard(props: { payload: CardPayload; approveLabel: string; t:
   return (
     <div class="at-card" style={{ padding: "10px 12px", "border-radius": "10px", border: "1px solid var(--at-st-claimed-border)", background: "var(--at-bg-card)", color: "var(--at-text)", "font-size": "12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
       <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center" }}>
-        <strong style={{ "font-size": "13px" }}>👥 {props.payload.name}</strong>
+        <strong class="at-title">👥 {props.payload.name}</strong>
         <span style={{ color: "var(--at-text-muted)", "font-size": "11px" }}>
           {props.payload.phase === "staged" ? "staged · " : ""}
           {done()}/{(props.payload.tasks ?? []).length}
@@ -47,7 +47,6 @@ export function TeamCard(props: { payload: CardPayload; approveLabel: string; t:
         <For each={props.payload.tasks ?? []}>
           {(task) => (
             <div class="at-task-line">
-              <span class="at-task-id">{task.id}</span>
               <span style={{ "min-width": 0, "overflow-wrap": "anywhere" }}>{task.subject}</span>
               <Pill status={task.status ?? "pending"} t={props.t} />
             </div>
