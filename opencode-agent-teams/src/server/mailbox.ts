@@ -60,6 +60,25 @@ export async function deliverMail(workspace: Workspace, teamId: string, message:
   return full;
 }
 
+/** One-line timeline label: the host hides a synthetic row without a description. */
+export function mailNotice(message: TeamMessage, recipient: string): string {
+  return recipient === CAPTAIN_KEY
+    ? `AgentTeams · ${message.from}`
+    : `AgentTeams · ${message.from}${message.taskId === undefined ? "" : ` · ${message.taskId}`}`;
+}
+
+/** Metadata the timeline keeps for this row; the model does not see it. */
+export function mailMetadata(message: TeamMessage, teamId: string): Record<string, string> {
+  return {
+    source: "agent-teams",
+    teamId,
+    messageId: message.id,
+    from: message.from,
+    to: message.to,
+    ...(message.taskId === undefined ? {} : { taskId: message.taskId }),
+  };
+}
+
 export function mailboxPrompt(teamId: string, recipient: string, messages: readonly TeamMessage[]): string {
   return `${MAIL_PROMPT_PREFIX}${JSON.stringify({ teamId, recipient, ids: messages.map((m) => m.id) })}\n\n${mailboxBody(recipient, messages)}`;
 }

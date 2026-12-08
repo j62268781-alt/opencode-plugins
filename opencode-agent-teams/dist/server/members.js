@@ -104,18 +104,33 @@ export async function spawnMember(rt, workspace, team, member) {
         rt.log(`welcome prompt failed for ${member.name}: ${String(error)}`);
     });
 }
-/** Wake a member with a host-authored turn. `id` makes retries idempotent (must start with msg_). */
-export async function wakeMember(rt, member, text, mode, id) {
-    if (!member.id)
-        return false;
+/**
+ * Wake a session with a host-authored turn. `id` makes retries idempotent (must start with msg_).
+ * With a notice, hosts that support `synthetic` show a single timeline row; otherwise it falls back to a prompt.
+ */
+export async function wakeSession(rt, sessionID, text, mode, id, notice) {
+    const session = rt.ctx.session;
+    const input = { sessionID, text, delivery: mode, ...(id ? { id } : {}) };
     try {
-        await rt.ctx.session.prompt({ sessionID: member.id, text, delivery: mode, ...(id ? { id } : {}) });
+        if (notice && typeof session.synthetic === "function")
+            await session.synthetic({ ...input, ...notice });
+        else
+            await session.prompt(input);
         return true;
     }
     catch (error) {
-        rt.log(`wake ${member.name} failed: ${String(error)}`);
+        rt.log(`wake ${sessionID} failed: ${String(error)}`);
         return false;
     }
+}
+/** Wake a member with a host-authored turn; `id` makes retries idempotent (must start with msg_). */
+export async function wakeMember(rt, member, text, mode, id, notice) {
+    if (!member.id)
+        return false;
+    const delivered = await wakeSession(rt, member.id, text, mode, id, notice);
+    if (!delivered)
+        rt.log(`wake ${member.name} failed`);
+    return delivered;
 }
 export async function interruptMember(rt, member) {
     if (!member.id)

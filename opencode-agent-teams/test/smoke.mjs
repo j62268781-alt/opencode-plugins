@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 const ws = await mkdtemp(join(tmpdir(), "agent-teams-smoke-"));
 const sessions = new Map();
 const prompts = [];
+const synthetics = [];
 const events = [];
 const tools = new Map();
 const commands = new Map();
@@ -37,6 +38,7 @@ const ctx = {
     },
     async get({ sessionID }) { return sessions.get(sessionID); },
     async prompt(input) { prompts.push(input); return { messageID: `m${prompts.length}` }; },
+    async synthetic(input) { synthetics.push(input); return { data: { id: input.id ?? `y${synthetics.length}` } }; },
     async interrupt() { return {}; },
     async hook(name, hook) { sessionHooks.set(name, hook); return registration; },
   },
@@ -164,10 +166,34 @@ await call("agent_teams_update_task", "cap", { teamId: "demo", taskId: integrati
 await tick();
 
 // 5. mailbox: member → captain report lands and is read ----------------------------
-await call("agent_teams_send_message", frontend, { teamId: "demo", to: "captain", content: "frontend reporting in" });
+const sent = await call("agent_teams_send_message", frontend, { teamId: "demo", to: "captain", content: "frontend reporting in" });
 const inbox = await readFile(join(ws, ".agent-teams", "demo", "inbox", "captain.jsonl"), "utf8");
 assert.match(inbox, /frontend reporting in/);
-assert.ok(prompts.some((p) => p.sessionID === "cap" && p.text?.includes("AgentTeams inbox delivery")), "captain woken with the mail");
+const captainNotice = synthetics.find((p) => p.sessionID === "cap");
+assert.ok(captainNotice, "captain woken with a timeline notice, not a user bubble");
+assert.equal(captainNotice.description, "AgentTeams · frontend");
+assert.equal(captainNotice.delivery, "steer");
+assert.equal(captainNotice.id, `msg_at_demo_${sent.messageId}`);
+assert.match(captainNotice.text, /AgentTeams inbox delivery/);
+assert.match(captainNotice.text, /frontend reporting in/);
+assert.equal(captainNotice.metadata.teamId, "demo");
+assert.equal(captainNotice.metadata.from, "frontend");
+assert.equal(captainNotice.metadata.to, "captain");
+assert.ok(!prompts.some((p) => p.sessionID === "cap" && p.text?.includes("frontend reporting in")), "no user bubble for mail");
+
+// captain → member mail uses the same notice shape with the task id when present
+await call("agent_teams_send_message", "cap", { teamId: "demo", to: "backend", content: "check the API", taskId: "t2" });
+const backendNotice = synthetics.find((p) => p.sessionID === memberSession("backend") && p.text?.includes("check the API"));
+assert.ok(backendNotice, "member woken with a timeline notice");
+assert.equal(backendNotice.description, "AgentTeams · captain · t2");
+assert.equal(backendNotice.metadata.from, "captain");
+
+// older hosts without synthetic still get the mail, as a plain prompt
+const syntheticFn = ctx.session.synthetic;
+delete ctx.session.synthetic;
+await call("agent_teams_send_message", frontend, { teamId: "demo", to: "captain", content: "fallback path" });
+ctx.session.synthetic = syntheticFn;
+assert.ok(prompts.some((p) => p.sessionID === "cap" && p.text?.includes("fallback path")), "falls back to prompt when synthetic is missing");
 
 // 6. RPC surface used by the panel ------------------------------------------------
 // completed = requirements, implementation, repair, verification re-run, review, integration (t3 stays failed)

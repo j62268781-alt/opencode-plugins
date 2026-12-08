@@ -110,16 +110,38 @@ export async function spawnMember(rt: Rt, workspace: Workspace, team: TeamState,
   });
 }
 
-/** Wake a member with a host-authored turn. `id` makes retries idempotent (must start with msg_). */
-export async function wakeMember(rt: Rt, member: TeamMember, text: string, mode: "steer" | "queue", id?: string): Promise<boolean> {
-  if (!member.id) return false;
+/** A notice renders as one timeline label instead of a user bubble; the model still reads `text`. */
+export interface Notice {
+  description: string;
+  metadata: Record<string, unknown>;
+}
+
+/**
+ * Wake a session with a host-authored turn. `id` makes retries idempotent (must start with msg_).
+ * With a notice, hosts that support `synthetic` show a single timeline row; otherwise it falls back to a prompt.
+ */
+export async function wakeSession(rt: Rt, sessionID: string, text: string, mode: "steer" | "queue", id?: string, notice?: Notice): Promise<boolean> {
+  const session = rt.ctx.session as unknown as {
+    prompt(input: unknown): Promise<unknown>;
+    synthetic?(input: unknown): Promise<unknown>;
+  };
+  const input = { sessionID, text, delivery: mode, ...(id ? { id } : {}) };
   try {
-    await rt.ctx.session.prompt({ sessionID: member.id, text, delivery: mode, ...(id ? { id } : {}) } as never);
+    if (notice && typeof session.synthetic === "function") await session.synthetic({ ...input, ...notice });
+    else await session.prompt(input);
     return true;
   } catch (error) {
-    rt.log(`wake ${member.name} failed: ${String(error)}`);
+    rt.log(`wake ${sessionID} failed: ${String(error)}`);
     return false;
   }
+}
+
+/** Wake a member with a host-authored turn; `id` makes retries idempotent (must start with msg_). */
+export async function wakeMember(rt: Rt, member: TeamMember, text: string, mode: "steer" | "queue", id?: string, notice?: Notice): Promise<boolean> {
+  if (!member.id) return false;
+  const delivered = await wakeSession(rt, member.id, text, mode, id, notice);
+  if (!delivered) rt.log(`wake ${member.name} failed`);
+  return delivered;
 }
 
 export async function interruptMember(rt: Rt, member: TeamMember): Promise<void> {

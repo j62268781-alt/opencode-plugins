@@ -1,6 +1,6 @@
 import { findTeamByCaptain, findTeamByParticipant, newAttemptId, readMailbox, readTeam, withTeamLock, writeTeam, } from "./state.js";
-import { deliverMail, mailboxPrompt } from "./mailbox.js";
-import { retireMember, spawnMember, wakeMember, interruptMember } from "./members.js";
+import { deliverMail, mailNotice, mailMetadata, mailboxPrompt } from "./mailbox.js";
+import { retireMember, spawnMember, wakeMember, wakeSession, interruptMember } from "./members.js";
 import { kickTeam, kickMember, dependencyOutputs, ownedOpenAttempt } from "./scheduler.js";
 import { digestWorkspacePaths, isVerdictKind, repairFor, taskKindOf, validateCompletion } from "./quality-gates.js";
 import { CAPTAIN_KEY, defaultGateTasks, isTerminal, sanitizeKey, unsatisfiedDependencies } from "./types.js";
@@ -617,14 +617,13 @@ export function buildTools(rt, workspace) {
             await rt.rpcEvents?.emit("changed", { teamId: team.id, kind: `mail:${from}->${to}` });
             // Wake the recipient (captain included — the captain sees mail at its next step).
             let delivered = true;
+            const notice = { description: mailNotice(message, to), metadata: mailMetadata(message, team.id) };
             if (to === CAPTAIN_KEY) {
-                await rt.ctx.session.prompt({ sessionID: team.captainSessionId, text: mailboxPrompt(team.id, CAPTAIN_KEY, [message]), delivery: "steer", id: `msg_at_${team.id}_${message.id}` }).catch(() => {
-                    delivered = false;
-                });
+                delivered = await wakeSession(rt, team.captainSessionId, mailboxPrompt(team.id, CAPTAIN_KEY, [message]), "steer", `msg_at_${team.id}_${message.id}`, notice);
             }
             else {
                 const recipient = await memberOf(team, to);
-                delivered = await wakeMember(rt, recipient, mailboxPrompt(team.id, to, [message]), "steer", `msg_at_${team.id}_${message.id}`);
+                delivered = await wakeMember(rt, recipient, mailboxPrompt(team.id, to, [message]), "steer", `msg_at_${team.id}_${message.id}`, notice);
             }
             if (delivered) {
                 const { markRead } = await import("./mailbox.js");
