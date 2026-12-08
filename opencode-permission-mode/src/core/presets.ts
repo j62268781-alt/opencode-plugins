@@ -35,13 +35,23 @@ function live(rules: readonly Rule[]): Rule[] {
 /** OpenCode's built-in ask for `.env` reads; auto mode lets those reads pass. */
 const BUILT_IN_ENV_ASK = new Set(["*.env", "*.env.*"])
 
+/** The mode's presets alone: the rules of a session the host names no agent for. */
+export function presetRules(mode: PermissionMode): Rule[] {
+  return RULES[mode]
+}
+
 /**
  * Session rules of `mode` for a session that runs `agent`. Session rules come
  * after the agent's own and the last match wins, so a mode that allows
  * everything appends the agent's `deny` and `ask` rules again to keep them in force.
  */
 export function rulesFor(mode: PermissionMode, agent?: { permissions?: readonly Rule[] }): Rule[] {
-  if (mode === "full" || !agent?.permissions) return RULES[mode]
+  // `full` is the user asking for no restrictions, not a default, so it stands even when the agent is unknown.
+  if (mode === "full") return RULES[mode]
+  // An agent we cannot read may deny what the presets allow (`plan` denies writes). Returning the presets
+  // would silently widen the session, so return no rules and let the caller keep the ones it has.
+  if (!agent) return []
+  if (!agent.permissions) return RULES[mode]
   const kept = live(agent.permissions).filter(
     (rule) => rule.effect !== "allow" && !(rule.action === "read" && rule.effect === "ask" && BUILT_IN_ENV_ASK.has(rule.resource)),
   )

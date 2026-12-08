@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { PermissionModeCapsule, ModeSchema, type PermissionMode } from "./rpc.js"
-import { rulesFor } from "./core/presets.js"
+import { presetRules, rulesFor } from "./core/presets.js"
 import { memoryEntry } from "./core/trusted.js"
 import { prefixRules } from "./core/rules.js"
 import { scratchRoots } from "./core/paths.js"
@@ -124,14 +124,49 @@ export default Plugin.define({
       return configuredDefault.success ? configuredDefault.data : "auto"
     }
 
-    /** The mode's rules, with the session's agent rules kept in force, written to the session. */
-    const writeRules = async (sessionID: string, mode: PermissionMode) => {
-      const session = await ctx.session.get({ sessionID })
+    /**
+     * The mode's rules, with the session's agent rules kept in force, written to the session.
+     *
+     * One read and one write, with the agent list read before the snapshot: a host call in between makes
+     * the snapshot stale, and writing a stale `metadata` back drops every key another writer (the
+     * agent-teams member marker, a second plugin instance) stored meanwhile.
+     *
+     * `approvals`, when given, replaces the session's approval list in the same update: a mode switch
+     * clears it, and a second write would double the window described above.
+     */
+    const writeRules = async (sessionID: string, mode: PermissionMode, approvals?: readonly string[]) => {
       const agents = await ctx.agent.list().catch(() => undefined)
+      const session = await ctx.session.get({ sessionID })
+      const agent = agents?.data.find((item) => item.id === session.agent)
+      let permissions: ReturnType<typeof rulesFor> | undefined
+      if (mode === "full") {
+        // `full` is the user asking for no restrictions, not an agent default: it is written even when the
+        // host cannot resolve the agent, because there is no agent `deny` to protect and skipping the write
+        // would leave stricter rules than the mode the user picked. `rulesFor` states the same for `full`.
+        permissions = rulesFor(mode, agent)
+      } else if (agents === undefined || (session.agent !== undefined && agent === undefined)) {
+        // A recorded agent the host cannot list — a fresh install, or a reload still in flight — may carry
+        // deny/ask rules (`plan` denies writes). Writing the presets would erase them, and widening
+        // permissions because a lookup failed is the one mistake this plugin must not make: keep the rules
+        // the session already has.
+        permissions = undefined
+      } else {
+        // A session that names no agent keeps its presets, as before.
+        permissions = agent === undefined ? presetRules(mode) : rulesFor(mode, agent)
+      }
+      if (permissions === undefined) {
+        trace("kept the session's rules: the host cannot resolve its agent", { sessionID, agent: session.agent })
+      }
       await ctx.session.update({
         sessionID,
-        permissions: rulesFor(mode, agents?.data.find((agent) => agent.id === session.agent)),
-        metadata: { ...(session.metadata ?? {}), [META_KEY]: mode },
+        ...(permissions === undefined ? {} : { permissions }),
+        metadata: {
+          ...(session.metadata ?? {}),
+          [META_KEY]: mode,
+          // Only a caller that owns the list writes this key: replaying a stale in-memory copy would drop
+          // approvals another instance stored on the shared session record.
+          ...(approvals === undefined ? {} : { [APPROVED_KEY]: [...approvals] }),
+        },
       })
       modes.set(sessionID, mode)
       await emit?.("changed", { sessionID, mode })
@@ -197,12 +232,13 @@ export default Plugin.define({
 
     /** Switching modes invalidates the denial history and remembered approvals. */
     const apply = async (sessionID: string, mode: PermissionMode) => {
-      await writeRules(sessionID, mode)
       denial.delete(sessionID)
       approved.delete(sessionID)
       exactApproved.delete(sessionID)
       pendingAsk.delete(sessionID)
-      await persistApproved(sessionID).catch(() => {})
+      // The new rules and the cleared approvals land in one update: a separate write would take a second
+      // snapshot, and two snapshots are two chances to overwrite a key another writer just stored.
+      await writeRules(sessionID, mode, [])
     }
 
     /**

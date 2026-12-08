@@ -8,6 +8,7 @@ import { destructiveGuard } from "../dist-test/core/destructive.js"
 import { ReviewTimeoutError } from "../dist-test/review/reviewer.js"
 
 const MODE_KEY = "capsule.permissionMode"
+const APPROVED_KEY = "capsule.permissionMode.approved"
 const SESSION = "ses_test"
 const WIN32 = process.platform === "win32"
 /**
@@ -26,7 +27,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
  * Minimal OpenCode context. The only thing under test is the permission hook,
  * so every other domain is an in-memory stub.
  */
-async function setup(mode = "auto", { decisions = [], texts = [], options = {}, noModel = false, sessionModel = { id: "reviewer", providerID: "test" }, messages = [], directory = WORKSPACE, agents = [], events = [], decisionBehavior, textBehavior, modelType = "decision", modelCatalog, modelVariants = [] } = {}) {
+async function setup(mode = "auto", { decisions = [], texts = [], options = {}, noModel = false, sessionModel = { id: "reviewer", providerID: "test" }, messages = [], directory = WORKSPACE, agents = [], events = [], decisionBehavior, textBehavior, modelType = "decision", modelCatalog, modelVariants = [], agentListFails = false, onAgentList, sessionAgent, sessionPermissions } = {}) {
   const queued = [...events]
   let wake
   const sessions = new Map([
@@ -35,11 +36,14 @@ async function setup(mode = "auto", { decisions = [], texts = [], options = {}, 
       {
         metadata: { [MODE_KEY]: mode },
         model: noModel ? null : sessionModel,
-        permissions: [],
+        permissions: sessionPermissions ?? [],
+        ...(sessionAgent === undefined ? {} : { agent: sessionAgent }),
       },
     ],
   ])
   const calls = { decisions: [], text: [], requestOptions: [] }
+  /** Every session.update the plugin made, in order: `apply` writing twice is a lost-update window. */
+  const updates = []
   const rpcHandlers = {}
   let hook
 
@@ -47,11 +51,20 @@ async function setup(mode = "auto", { decisions = [], texts = [], options = {}, 
     options,
     location: { directory },
     storage: { get: async () => undefined, set: async () => {} },
-    agent: { list: async () => ({ data: agents }) },
+    agent: {
+      list: async () => {
+        if (agentListFails) throw new Error("agent list unavailable")
+        // Another writer (agent-teams storing its member marker) may land while this list is loading.
+        onAgentList?.(sessions)
+        return { data: agents }
+      },
+    },
     session: {
-      // A session the plugin adopts has no record yet.
-      get: async ({ sessionID }) => sessions.get(sessionID) ?? { agent: agents[0]?.id, metadata: {} },
+      // A session the plugin adopts has no record yet. `get` crosses the wire, so the caller holds a copy:
+      // a field another writer adds after this call must not appear in what the plugin writes back.
+      get: async ({ sessionID }) => structuredClone(sessions.get(sessionID) ?? { agent: agents[0]?.id, metadata: {} }),
       update: async ({ sessionID, permissions, metadata }) => {
+        updates.push({ sessionID, permissions, metadata })
         // Patch semantics, like the real API: an omitted field is left alone.
         const current = sessions.get(sessionID) ?? {}
         sessions.set(sessionID, {
@@ -141,7 +154,7 @@ async function setup(mode = "auto", { decisions = [], texts = [], options = {}, 
 
   await plugin.setup(ctx)
   assert.ok(hook, "permission.evaluate hook was not registered")
-  return { hook, calls, sessions, rpc: rpcHandlers, push: (event) => void (queued.push(event), wake?.()) }
+  return { hook, calls, sessions, rpc: rpcHandlers, updates, push: (event) => void (queued.push(event), wake?.()) }
 }
 
 function event(action, resources = ["*"], effect = "allow", metadata = {}) {
@@ -1114,6 +1127,78 @@ test("a session keeps its agent's deny and ask rules", async () => {
     { action: "webfetch", resource: "*", effect: "deny" },
     { action: "shell", resource: "git push*", effect: "ask" },
   ])
+})
+
+test("an agent the host cannot list keeps the session's rules instead of allow-all", async () => {
+  // The session runs `plan`, whose write deny is the whole point of the agent; a host that lists only
+  // `build` must not turn that into the auto preset's allow-all.
+  const agents = [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }]
+  const kept = [
+    { action: "*", resource: "*", effect: "allow" },
+    { action: "edit", resource: "*", effect: "deny" },
+  ]
+  const { sessions, push } = await setup("auto", { agents, sessionAgent: "plan", sessionPermissions: kept })
+  push({ type: "session.agent.selected", data: { sessionID: SESSION } })
+  await settle()
+  assert.deepEqual(sessions.get(SESSION).permissions, kept)
+  // The mode is still recorded, so the selector and the reviewer keep working.
+  assert.equal(sessions.get(SESSION).metadata[MODE_KEY], "auto")
+})
+
+test("a failed agent list leaves the session's rules alone", async () => {
+  const kept = [{ action: "edit", resource: "*", effect: "deny" }]
+  const { sessions, push } = await setup("auto", { agentListFails: true, sessionAgent: "plan", sessionPermissions: kept })
+  push({ type: "session.agent.selected", data: { sessionID: SESSION } })
+  await settle()
+  assert.deepEqual(sessions.get(SESSION).permissions, kept)
+})
+
+test("full access is written even when the host cannot resolve the agent", async () => {
+  // `full` is the user asking for no restrictions, so no agent `deny` is at risk: a lookup that fails must
+  // not leave the session on rules stricter than the mode the user chose.
+  const fullPreset = [{ action: "*", resource: "*", effect: "allow" }]
+  const denyEdit = [{ action: "edit", resource: "*", effect: "deny" }]
+
+  const unlisted = await setup("auto", {
+    agents: [{ id: "build", permissions: [] }],
+    sessionAgent: "plan",
+    sessionPermissions: denyEdit,
+  })
+  await unlisted.rpc.set({ sessionID: SESSION, mode: "full" })
+  assert.deepEqual(unlisted.sessions.get(SESSION).permissions, fullPreset)
+  assert.equal(unlisted.sessions.get(SESSION).metadata[MODE_KEY], "full")
+
+  const listFails = await setup("auto", { agentListFails: true, sessionAgent: "plan", sessionPermissions: denyEdit })
+  await listFails.rpc.set({ sessionID: SESSION, mode: "full" })
+  assert.deepEqual(listFails.sessions.get(SESSION).permissions, fullPreset)
+})
+
+test("a rule rewrite keeps a metadata key another writer stored while the agent list loaded", async () => {
+  // agent-teams writes its member marker to the same record; a snapshot taken before that write and
+  // written back afterwards deletes the marker and silently disables the member session's tool gating.
+  const agents = [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }]
+  const marker = { teamId: "team-1", member: "engineer" }
+  const { sessions, push, updates } = await setup("auto", {
+    agents,
+    sessionAgent: "build",
+    onAgentList: (store) => {
+      const current = store.get(SESSION)
+      store.set(SESSION, { ...current, metadata: { ...current.metadata, "agent-teams": marker } })
+    },
+  })
+  push({ type: "session.agent.selected", data: { sessionID: SESSION } })
+  await settle()
+  assert.deepEqual(sessions.get(SESSION).metadata["agent-teams"], marker)
+  assert.equal(updates.length, 1)
+})
+
+test("switching modes writes the session once", async () => {
+  // Two writes (rules, then approvals) take two snapshots, so two chances to drop another writer's key.
+  const { sessions, rpc, updates } = await setup("auto", { agents: [{ id: "build", permissions: [] }] })
+  await rpc.set({ sessionID: SESSION, mode: "full" })
+  assert.equal(updates.length, 1)
+  assert.deepEqual(sessions.get(SESSION).metadata[APPROVED_KEY], [])
+  assert.deepEqual(sessions.get(SESSION).metadata[MODE_KEY], "full")
 })
 
 test("an edit whose symlink escapes the workspace asks", async () => {
