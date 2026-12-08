@@ -20,7 +20,7 @@ import { TeamsRpc } from "../shared/rpc.js";
 import { LEGACY_LEADER_AGENT, resolveConfig, SHIPPED_LEADER_AGENT } from "./config.js";
 import { listTeams, readMailbox, readTeam, findTeamByCaptain, workspaceOf } from "./state.js";
 import { buildTools, MEMBER_TOOL_NAMES, startTeam } from "./tools.js";
-import { isMemberSession, resolveLeaderAgent, resolveMemberAgent } from "./members.js";
+import { isMemberSession, resolveLeaderAgent, resolveMemberAgent, retireLegacyLeader } from "./members.js";
 import { hydrate, subscribeBus } from "./events.js";
 import { kickTeam, kickMember } from "./scheduler.js";
 import { captainProtocol } from "../shared/protocol.js";
@@ -60,6 +60,7 @@ export default Plugin.define({
         rt.log(`member agent: ${bound.agent}${bound.hint ? ` (${bound.hint})` : ""}`);
         // Entry agent: sessions bound to it are the only non-captain sessions that see the captain tools.
         const leaderAgent = await resolveLeaderAgent(rt);
+        await retireLegacyLeader(rt);
         const gatesLeader = leaderAgent !== "any";
         const isLeader = (agent) => agent === leaderAgent || (leaderAgent === SHIPPED_LEADER_AGENT && agent === LEGACY_LEADER_AGENT);
         if (gatesLeader)

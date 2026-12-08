@@ -227,7 +227,7 @@ await cleanup();
 const oldLeader = "agent-teams-leader";
 const newLeader = "team-leader";
 const { resolveConfig } = await import("../dist/server/config.js");
-const { resolveLeaderAgent } = await import("../dist/server/members.js");
+const { resolveLeaderAgent, retireLegacyLeader } = await import("../dist/server/members.js");
 assert.equal(resolveConfig().leaderAgent, newLeader);
 sessions.set("entry", { id: "entry", agent: "build" });
 
@@ -306,6 +306,18 @@ try {
   assert.equal(await readFile(newFile, "utf8"), "user's current agent");
   assert.equal(await readFile(oldFile, "utf8"), "user's legacy agent");
   assert.equal(reloads, 2);
+
+  // The legacy leader file is retired only while it is still the shipped copy.
+  await retireLegacyLeader(leaderRuntime());
+  assert.equal(await readFile(oldFile, "utf8"), "user's legacy agent", "a locally edited legacy agent is kept");
+  assert.equal(reloads, 2);
+
+  await writeFile(oldFile, await readFile(new URL("../agents/legacy/agent-teams-leader.md", import.meta.url)));
+  await retireLegacyLeader(leaderRuntime({ installAgents: false }));
+  assert.equal(await readFile(oldFile, "utf8").then((v) => v.length > 0), true, "installAgents=false leaves the file alone");
+  await retireLegacyLeader(leaderRuntime());
+  await assert.rejects(readFile(oldFile), { code: "ENOENT" }, "the untouched legacy agent file is removed");
+  assert.equal(reloads, 3);
 } finally {
   if (firstConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
   else process.env.OPENCODE_CONFIG_DIR = firstConfigDir;

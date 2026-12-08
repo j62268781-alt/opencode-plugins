@@ -1,5 +1,5 @@
 /** Member lifecycle on OpenCode sessions: spawn (persistent child session), wake (steer/queue), interrupt, retire. */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { writeTeam } from "./state.js";
@@ -241,8 +241,41 @@ export async function ensureShippedAgent(rt, id) {
         rt.log(`agent install failed (${id}): ${String(error)}`);
     }
 }
-/** Resolve the entry agent against the host's merged agent registry. */
-export async function resolveLeaderAgent(rt) {
+/**
+ * Retire the pre-0.2 `agent-teams-leader.md`. The rename to `team-leader` left the old
+ * file behind, so the picker listed two identical entry agents. Delete it only when it is
+ * still byte-identical to the shipped legacy copy — a locally edited file is the user's.
+ */
+export async function retireLegacyLeader(rt) {
+    if (!rt.options.installAgents)
+        return;
+    const file = join(agentConfigDir(), `${LEGACY_LEADER_AGENT}.md`);
+    let current;
+    let legacy;
+    try {
+        current = await readFile(file, "utf8");
+        legacy = await readFile(new URL("../../agents/legacy/agent-teams-leader.md", import.meta.url), "utf8");
+    }
+    catch {
+        // The file is already gone; a host that still lists the old ID needs one reload to forget it.
+        if (await hostHasAgent(rt, LEGACY_LEADER_AGENT))
+            await rt.ctx.agent.reload();
+        return;
+    }
+    if (current !== legacy) {
+        rt.log(`kept ${file}: edited locally, not the shipped legacy agent`);
+        return;
+    }
+    try {
+        await unlink(file);
+        rt.log(`removed legacy agent file ${file}`);
+        await rt.ctx.agent.reload();
+    }
+    catch (error) {
+        rt.log(`legacy agent cleanup failed: ${String(error)}`);
+    }
+}
+/** Resolve the entry agent against the host's merged agent registry. */ export async function resolveLeaderAgent(rt) {
     const configured = rt.options.leaderAgent;
     if (configured === LEGACY_LEADER_AGENT && await hostHasAgent(rt, configured))
         return configured;

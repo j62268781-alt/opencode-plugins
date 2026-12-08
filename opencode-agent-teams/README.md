@@ -26,7 +26,7 @@
 
 想改回「任何会话都能带队」：`"leaderAgent": "any"`。想用自己的 leader：`"leaderAgent": "<你的 agent id>"`（插件只安装随包的那一个，自定义的由你维护）。
 
-升级后，`/agent-teams` 默认切换到 `team-leader`，原先绑定 `agent-teams-leader` 的会话仍可使用队长工具。显式配置 `"leaderAgent": "agent-teams-leader"` 时，若 OpenCode 仍有该定义，命令继续切换到旧 ID，否则切换到 `team-leader`。插件会保留已有定义和旧版安装的 Markdown 文件，因此升级后选择器里可能同时显示两个 ID。
+升级后，`/agent-teams` 默认切换到 `team-leader`，原先绑定 `agent-teams-leader` 的会话仍可使用队长工具。显式配置 `"leaderAgent": "agent-teams-leader"` 时，若 OpenCode 仍有该定义，命令继续切换到旧 ID，否则切换到 `team-leader`。插件不会覆盖你修改过的 agent 定义：只有与随包旧版逐字相同（即从未改过）的 `agent-teams-leader.md` 会在启动时被删除，选择器里因此只留下 `team-leader`。
 
 ## 配置（插件 options）
 
