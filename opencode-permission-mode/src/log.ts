@@ -4,7 +4,7 @@
  *
  * It exists to answer a single question with data instead of guesswork: which
  * shell commands keep costing the user a review or an approval, and are safe
- * enough to add to `autoMode.trusted`? The log is a sidecar file, private to
+ * enough to add to `autoMode.rules`? The log is a sidecar file, private to
  * the user (mode 0600), best effort: a failing write never blocks or changes a
  * permission decision.
  *
@@ -157,7 +157,7 @@ export interface DecisionStats {
   readonly outcomes: Readonly<Record<string, number>>
   readonly gates: Readonly<Record<string, number>>
   readonly commands: readonly CommandStat[]
-  /** Asked at least once, approved at least once, never denied: candidates for `autoMode.trusted`. */
+  /** Asked at least once, approved at least once, never denied: candidates for `autoMode.rules`. */
   readonly candidates: readonly CommandStat[]
 }
 

@@ -135,7 +135,7 @@ test("stats group by command and name the commands that were asked and approved"
   const install = stats.commands.find((command) => command.prefix === "npm install")
   assert.equal(install?.ask, 1)
   assert.equal(install?.approved, 1)
-  // Asked, approved, never denied: a candidate for `autoMode.trusted`.
+  // Asked, approved, never denied: a candidate for `autoMode.rules`.
   assert.deepEqual(stats.candidates.map((command) => command.prefix), ["npm install"])
 
   const remove = stats.commands.find((command) => command.prefix === "rm -rf")
