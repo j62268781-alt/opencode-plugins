@@ -26,6 +26,7 @@ import { matchRule, severity, type PrefixRule, type RuleMatch } from "./rules.js
 import {
   commandPaths,
   commandSegments,
+  executionFlag,
   isReadOnlyCommand,
   isReadOnlyInlineScript,
   runsUnknownScript,
@@ -200,6 +201,14 @@ export function classify(input: ClassifyInput): Verdict {
     if (!reviewDestructive && !protectedShell && resources.length > 0 && resources.every(isRoutineCommand)) {
       return { effect: "allow", gate: "routine" }
     }
+    // A flag can turn a reading command into a write or an execution: `date -s`,
+    // `find -delete`, `git -c core.pager=…`, `tar --to-command=…`,
+    // `awk 'BEGIN{system(…)}'`. A write the flag names is decided above as a
+    // boundary; the rest is a review, and no rule, trusted prefix or approval
+    // may skip it. `sort -o` and `git --output` are both: the target asks, this
+    // catches the line that names none.
+    const flagged = resources.map(executionFlag).find(Boolean)
+    if (flagged) return { effect: "unknown" }
     // A `prompt-user` rule is the project pinning a boundary it chose to ask about.
     if (ruleWorst?.decision === "prompt-user") {
       return { effect: "ask", gate: "configured-rule", reason: ruleWorst.prefix }

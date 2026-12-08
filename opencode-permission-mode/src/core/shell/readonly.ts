@@ -1,4 +1,5 @@
 import { isCredentialPath } from "../paths.js"
+import { flagExecution } from "./flags.js"
 import {
   blockStatements, literalTokens, parsedCommands, statementIsReadOnly, withoutBlocks, words,
 } from "./tokens.js"
@@ -277,6 +278,9 @@ export function isReadOnlyTokens(tokens: string[] | undefined): boolean {
   // Environment variables and credential files are read under review, never by a fast path.
   if (args.some((arg) => /^env:/i.test(arg))) return false
   if (args.some((arg) => namesCredential(arg, READS_FILES.has(root)))) return false
+  // The command name is not the whole decision: `sort -o` writes, `date -s` sets
+  // the clock, `find -delete` deletes. A flagged line is reviewed, never fast-passed.
+  if (flagExecution(root, args)) return false
   return !hasSideEffect(root, args.filter((arg) => arg.startsWith("-")))
 }
 

@@ -1,5 +1,6 @@
 import { forEachChild, parse } from "unbash"
 import type { Command, SyntaxNode } from "unbash"
+import { flagExecution } from "./flags.js"
 import { blockBodies, blockStatements, parsedCommands } from "./tokens.js"
 import { withoutHereStrings } from "./writes.js"
 
@@ -30,6 +31,9 @@ function isUnknownScriptTokens(parts: readonly string[]): boolean {
   if (args.length > 0 && args.every((arg) => VERSION_FLAG.test(arg))) return false
   if (FETCH_RUNNERS.has(first)) return args.length > 0
   if (INTERPRETERS.has(first)) return true
+  // `git -c core.pager=…`, `tar --to-command=…`, `awk 'BEGIN{system(…)}'`: the
+  // command name reads, the flag runs a program.
+  if (flagExecution(first, args)) return true
   // A search that runs a helper program per file is script execution too.
   if (first === "rg" || first === "ripgrep") return args.some((arg) => /^--pre/.test(arg))
   if (first === "find") return args.some((arg) => /^-(?:exec|execdir|ok|okdir)$/.test(arg))

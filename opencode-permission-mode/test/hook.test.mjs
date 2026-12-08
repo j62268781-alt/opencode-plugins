@@ -543,6 +543,33 @@ test("a device write is not an outside write, a disk device is a guard", async (
   assert.equal(calls.decisions.length, 0)
 })
 
+test("a flagged line is reviewed even when a rule allows its command", async () => {
+  // `git` is allowed by name; `-c core.pager=…` runs a program the line never
+  // names, so the flag is the decision and the rule cannot skip the review.
+  const { hook, calls } = await setup("auto", {
+    options: { autoMode: { rules: [{ resource: "git", effect: "allow" }] } },
+  })
+  for (const command of [
+    "git -c core.pager=cat log -1",
+    "find . -name '*.ts' -fprint out.txt",
+    "awk 'BEGIN{system(\"id\")}'",
+  ]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
+  }
+  assert.equal(calls.decisions.length, 3)
+})
+
+test("a flag that names a file is a write target, so the boundary decides", async () => {
+  const { hook, calls } = await setup()
+  // Outside the workspace the flag's file is the usual boundary crossing.
+  assert.equal(await reviewed(hook, calls, "shell", ["sort -o /etc/out.txt a.txt"]), "ask")
+  assert.equal(await reviewed(hook, calls, "shell", ["uniq a.txt /etc/out.txt"]), "ask")
+  assert.equal(await reviewed(hook, calls, "shell", ["base64 -o /etc/out.b64 a.txt"]), "ask")
+  // Inside it the write is ordinary work.
+  assert.equal(await reviewed(hook, calls, "shell", ["sort -o out.txt a.txt"]), "allow")
+  assert.equal(calls.decisions.length, 0)
+})
+
 test("V1 write and bash action names follow the same rules", async () => {
   const { hook, calls } = await setup()
   assert.equal(await reviewed(hook, calls, "write", ["../outside/a.ts"]), "ask")

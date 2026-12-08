@@ -2,6 +2,7 @@ import os from "node:os"
 import path from "node:path"
 import type { Command } from "unbash"
 import { insideWorkspace, isProtectedWrite } from "../paths.js"
+import { flagWriteTargets } from "./flags.js"
 import { blockBodies, harmlessRedirect, parsedCommands } from "./tokens.js"
 
 /**
@@ -105,6 +106,9 @@ function writeTargetsFromCommands(commands: readonly Command[]): string[] {
 
     const root = (cmd.name?.value ?? "").toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")
     const args = cmd.args.flatMap((arg) => (arg.type === "Word" ? [arg.value] : []))
+    // `sort -o file`, `uniq in out`, `base64 -o file` and `git log --output=file`
+    // write the file they name, and the command name alone does not say so.
+    for (const target of flagWriteTargets(root, args)) addTarget(targets, target)
 
     if (root === "dart" && (args[0] ?? "").toLowerCase() === "format") {
       // `dart format` rewrites the files it names, so they are write targets.
@@ -165,6 +169,7 @@ function writeTargetsFromText(command: string): string[] {
     if (tokens.length === 0) continue
     const root = tokens[0]!.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")
     const args = tokens.slice(1)
+    for (const target of flagWriteTargets(root, args)) addTarget(targets, target)
     if (POWERSHELL_WRITER.test(root)) {
       const flagIndex = args.findIndex((arg) => POWERSHELL_PATH_FLAG.test(arg))
       if (flagIndex >= 0) {

@@ -22,9 +22,17 @@ broad rule cannot; see below.
 - Every non-shell action except a protected write: `read`, `glob`, `grep`, `edit` inside the
   workspace, `external_directory`, `skill`, `webfetch`, `websearch`, `subagent`, every MCP tool,
   `execute`, and new or unknown actions.
-- Sensitive reads: credentials (`~/.ssh/id_rsa`, `*.pem`, …) and `.env` files.
+- A read outside the workspace: reading is not a boundary crossing. A credential path is the
+  exception, and it is denied for every tool (see below).
 - A shell command that is read-only. A printing `sed` (`sed -n '1,20p' file`) and `sleep` count as
   read-only; `sed -i` and a script that can write or run something (`w`, `e`, `s///e`) do not.
+- A flag that writes or runs something is its own decision, and the command name does not cover it.
+  `sort -o out.txt`, `uniq in out.txt`, `tsort in out.txt`, `base64 -o out.txt` and
+  `git log --output=out.txt` name a file: it is a write target like any redirect, so an outside
+  path asks. `date -s`, `find -delete`, `find -fprint`, `git -c core.pager=…`, `git --paginate`,
+  `tar --to-command=…`, `tar --use-compress-program=…`, `sort --compress-program=…`, `awk -f` and
+  an `awk` program that calls `system()` or redirects inside the program are always reviewed, even
+  when a rule or a trusted prefix names the command.
 - A routine build or test command from the built-in table: `pytest`, `tsc`, `python -m pytest`,
   `cargo test|check|build`, `go test`, `npx tsc`, `npm|pnpm|yarn|bun test|run test|lint|build|typecheck|check|compile|verify`,
   `flutter test|analyze|build|clean|doctor|devices`, `dart analyze|format|test`. A publisher name
@@ -45,8 +53,9 @@ broad rule cannot; see below.
   **always** — again your own decisions, never a guard.
 
 Anything else is `unknown`: a custom command (`git push`, `git commit`, `npm ls`), an opaque
-script (an interpreter, a package manager, `./deploy.sh`, `rg --pre`, `find -exec`), a shell write
-inside the workspace, or a tool call the plugin has never seen.
+script (an interpreter, a package manager, `./deploy.sh`, `rg --pre`, `find -exec`), a write or an
+execution hidden behind a flag (`git -c core.pager=…`, `tar --to-command=…`, `date -s`), a shell
+write inside the workspace, or a tool call the plugin has never seen.
 
 ### How `auto` decides
 
@@ -338,7 +347,7 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
   - `classify.ts` — the whole deterministic step: `classify()` proves a call safe, catastrophic or a user boundary, and returns `unknown` for everything else
   - `presets.ts` — rule sets
   - `paths.ts` — workspace and symlink checks, env and credential path helpers
-  - `shell/` — read-only, script, protected-write and outside-workspace detection (Bash via `unbash`): `index.ts` is the barrel, `tokens.ts` tokenises and parses, `readonly.ts` decides read-only commands, `writes.ts` finds write targets, `scripts.ts` recognises opaque scripts
+  - `shell/` — read-only, script, protected-write and outside-workspace detection (Bash via `unbash`): `index.ts` is the barrel, `tokens.ts` tokenises and parses, `readonly.ts` decides read-only commands, `flags.ts` holds the flags that write or run a program, `writes.ts` finds write targets, `scripts.ts` recognises opaque scripts
   - `destructive.ts` — deterministic block/ask for destructive commands
   - `allow.ts` — concrete allow-rule matching and broad-rule rejection
   - `routine.ts` — the built-in routine build/test command table

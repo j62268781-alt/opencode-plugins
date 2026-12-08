@@ -17,6 +17,7 @@
     "src/core/routine.ts",
     "src/core/rules.ts",
     "src/core/shell/index.ts",
+    "src/core/shell/flags.ts",
     "src/core/shell/readonly.ts",
     "src/core/shell/scripts.ts",
     "src/core/shell/tokens.ts",

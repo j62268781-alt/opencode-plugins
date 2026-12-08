@@ -3,6 +3,7 @@ import test from "node:test"
 import {
   commandSegments,
   deviceWrite,
+  executionFlag,
   isReadOnlyCommand,
   isReadOnlyInlineScript,
   runsUnknownScript,
@@ -212,4 +213,67 @@ test("a device write is ordinary, a disk device is not", () => {
   // A traversal through a sink is not a device write at all.
   assert.equal(deviceWrite("/dev/null/../etc/passwd"), false)
   assert.equal(writesDeviceNode("/proj", "echo x > /dev/null/../etc/passwd"), undefined)
+})
+
+test("a flag that writes or runs a program is its own decision", () => {
+  // A command the fast path would otherwise read is not read-only once flagged.
+  for (const command of [
+    "sort -o /etc/out.txt a.txt",
+    "sort --output=/etc/out.txt a.txt",
+    "sort --compress-program=gzip a.txt",
+    "git log --output=/etc/log.txt -1",
+    "git -c core.pager='sh -c id' log -1",
+    "git --paginate log -1",
+    "find . -delete",
+    "find . -fprint /etc/out.txt",
+    "find . -exec sh -c id ;",
+  ]) {
+    assert.equal(isReadOnlyCommand(command), false, command)
+  }
+  // And a command that only the plain-shell check would pass is flagged too.
+  // (`uniq`, `tsort` and `base64 -o` name a file instead; see the target test.)
+  for (const command of [
+    "date -s 2020-01-01",
+    "tar --to-command=sh -xf a.tar",
+    "tar --use-compress-program=gzip -cf a.tar dir",
+    "awk 'BEGIN{system(\"id\")}'",
+    "gawk 'BEGIN{print \"x\" > \"/etc/x\"}'",
+    "awk -f prog.awk a.txt",
+  ]) {
+    assert.ok(executionFlag(command), command)
+  }
+  // The same commands without the flag still read.
+  for (const command of [
+    "sort -n a.txt",
+    "git log -1",
+    "git diff -p",
+    "find . -name x",
+    "find . -type f -newer a.txt",
+  ]) {
+    assert.equal(isReadOnlyCommand(command), true, command)
+  }
+})
+
+test("the flag is named, and a write it names is a target", () => {
+  assert.equal(executionFlag("git -c core.pager=cat log -1"), "-c")
+  assert.equal(executionFlag("tar --to-command=sh -xf a.tar"), "--to-command=sh")
+  assert.equal(executionFlag("date -s 2020-01-01"), "-s")
+  assert.equal(executionFlag("find . -delete"), "-delete")
+  assert.equal(executionFlag("sort --compress-program=gzip a.txt"), "--compress-program=gzip")
+  assert.equal(executionFlag("awk 'BEGIN{system(\"id\")}'"), 'BEGIN{system("id")}')
+  assert.equal(executionFlag("awk -f prog.awk a.txt"), "-f")
+  // A read that mentions the flag's letter is not the flag.
+  assert.equal(executionFlag("git diff -p"), undefined)
+  assert.equal(executionFlag("date +%s"), undefined)
+  assert.equal(executionFlag("find . -name x"), undefined)
+  assert.equal(executionFlag("tar -tf a.tar"), undefined)
+  assert.equal(executionFlag("awk '{print $1}' a.txt"), undefined)
+  assert.equal(executionFlag("sort -n a.txt"), undefined)
+  // The file a flag names is a write target, so the boundary rules see it.
+  assert.equal(writesOutsideWorkspace("/proj", "sort -o /etc/out.txt a.txt"), "/etc/out.txt")
+  assert.equal(writesOutsideWorkspace("/proj", "uniq a.txt /etc/out.txt"), "/etc/out.txt")
+  assert.equal(writesOutsideWorkspace("/proj", "tsort a.txt /etc/out.txt"), "/etc/out.txt")
+  assert.equal(writesOutsideWorkspace("/proj", "base64 -o /etc/out.b64 a.txt"), "/etc/out.b64")
+  assert.equal(writesOutsideWorkspace("/proj", "git log --output=/etc/log.txt -1"), "/etc/log.txt")
+  assert.equal(writesOutsideWorkspace("/proj", "sort -n a.txt"), undefined)
 })
