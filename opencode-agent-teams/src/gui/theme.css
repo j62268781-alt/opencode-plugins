@@ -22,6 +22,9 @@
   --at-title-size: 13px;
   --at-title-weight: 600;
   --at-title-line: 18px;
+  /* Distance from a card title to the first thing under it. One token, so the
+     team, member and task headings cannot drift apart again. */
+  --at-title-gap: 8px;
   /* task states (fg / tinted bg / border) */
   --at-st-pending: var(--v2-text-text-faint, #8b8b8b);
   --at-st-pending-bg: transparent;
@@ -171,7 +174,7 @@
 }
 
 .at-overview > .at-stack {
-  gap: 6px;
+  gap: var(--at-title-gap, 8px);
 }
 
 /* Card titles all sit on one tier: same size, weight and line box, whether the
@@ -190,6 +193,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  /* The card's own stack gap already supplies the title->content distance. */
+  margin: 0;
 }
 
 .at-team-status {
@@ -201,68 +206,101 @@
 }
 
 .at-section-title {
-  margin: 0;
+  margin: 0 0 var(--at-title-gap, 8px);
 }
 
 .at-panel-message {
   color: var(--at-text-muted);
 }
 
-.at-task-row {
+.at-task-row,
+.at-task-line {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
   gap: 8px;
-  padding: 8px 0;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--at-border);
+  border-radius: 8px;
+  background: var(--at-panel-card-bg);
+}
+
+/* One card per task, so the list needs a gap rather than dividers. */
+.at-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 /* Roster: auto-filling grid (150px target tracks) so a 360px panel shows two
    columns and wider panels show more. The `clamp` only lowers the track floor
    when the container is too narrow for two 150px tracks (a 360px panel loses
    ~15px to its scrollbar), so two columns survive instead of collapsing to one.
-   No row dividers — each cell owns its rounded surface. */
+   Each member is its own card: avatar, name, status, stacked. */
 .at-member-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(clamp(110px, calc((100% - 6px) / 2), 150px), 1fr));
   gap: 6px;
-  margin-top: 4px;
 }
 
 .at-member-cell {
   box-sizing: border-box;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  column-gap: 6px;
-  row-gap: 2px;
+  gap: 4px;
   min-width: 0;
-  padding: 6px 8px;
-  border-radius: 6px;
+  padding: 8px;
+  border: 1px solid var(--at-border);
+  border-radius: 8px;
+  background: var(--at-panel-card-bg);
+  text-align: center;
 }
 
-/* Hover is background-only: no padding/border change, so the cell rect is stable. */
+/* Hover is colour-only: border width and padding stay put, so the card rect is stable. */
 .at-member-cell:hover {
+  border-color: var(--at-accent);
   background: var(--at-bg-row);
 }
 
-/* Flatten the shared name/role stack so the name and its tag share row 1 and the
-   role spans row 2. Long text still truncates: both tracks can shrink. */
-.at-member-cell .at-member-main {
-  display: contents;
+/* Deterministic avatar: the hue comes from the name, so the same member always
+   wears the same face and a roster is scannable without reading every name. */
+.at-member-avatar {
+  --at-avatar-hue: 0;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: hsl(var(--at-avatar-hue) 62% 92%);
+  color: hsl(var(--at-avatar-hue) 48% 30%);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  user-select: none;
 }
 
-.at-member-cell .at-member-name {
-  grid-column: 1;
-  grid-row: 1;
+.at-root[data-dark="true"] .at-member-avatar {
+  background: hsl(var(--at-avatar-hue) 38% 24%);
+  color: hsl(var(--at-avatar-hue) 62% 80%);
 }
 
-.at-member-cell .at-member-tag {
-  grid-column: 2;
-  grid-row: 1;
-  justify-self: end;
+.at-member-avatar.is-small {
+  width: 20px;
+  height: 20px;
+  font-size: 9px;
 }
 
+/* Card titles own the row width: a long name truncates instead of pushing the tag. */
+.at-member-cell .at-member-name,
 .at-member-cell .at-member-role {
-  grid-column: 1 / -1;
-  grid-row: 2;
+  max-width: 100%;
 }
 
 .at-member-main {
@@ -337,12 +375,6 @@
 /* Task row: content column (subject + meta + output share one left edge, flush
    with the section title) and a status column. No id badge — the task id is
    panel chrome the user does not need in the list. */
-.at-task-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  min-width: 0;
-}
 
 .at-task-subject {
   min-width: 0;
@@ -359,10 +391,9 @@
   font-size: 10px;
 }
 
+/* The card edge already separates the body from its subject; no rule needed. */
 .at-task-output {
   margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--at-border);
   color: var(--at-text-muted);
   font-size: 11px;
   line-height: 16px;
@@ -403,24 +434,7 @@
   border-radius: 2px;
 }
 
-.at-section-title + .at-task-row {
-  padding-block-start: 4px;
-}
-
-.at-task-row + .at-task-row {
-  border-top: 1px solid var(--at-border);
-}
-
 .at-task-text {
-  min-width: 0;
-}
-
-/* Compact task line inside the transcript team card (same columns as the panel). */
-.at-task-line {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 8px;
   min-width: 0;
 }
 

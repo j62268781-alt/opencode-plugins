@@ -43,7 +43,7 @@ export function TeamCard(props: { payload: CardPayload; approveLabel: string; t:
           {(member) => <MemberChip member={member} t={props.t} />}
         </For>
       </div>
-      <div style={{ display: "flex", "flex-direction": "column", gap: "4px" }}>
+      <div class="at-task-list">
         <For each={props.payload.tasks ?? []}>
           {(task) => (
             <div class="at-task-line">

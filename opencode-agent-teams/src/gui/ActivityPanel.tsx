@@ -61,6 +61,38 @@ export function MemberTag(props: { status?: string; t: T }) {
   );
 }
 
+/** Deterministic hue per name: the same member always wears the same colour. */
+function avatarHue(name: string): number {
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 360;
+  return hash;
+}
+
+/** Two latin initials, or the first two characters of a CJK name. */
+function avatarInitials(name: string): string {
+  const words = name.trim().split(/[\s._-]+/).filter(Boolean);
+  const first = words[0] ?? "?";
+  if (/^[A-Za-z0-9]/.test(first)) {
+    const letters = words.filter((word) => /^[A-Za-z0-9]/.test(word)).slice(0, 2);
+    return letters.map((word) => word[0]!.toUpperCase()).join("") || "?";
+  }
+  return [...first].slice(0, 2).join("");
+}
+
+/** Name-derived avatar; decorative, so the roster still reads without it. */
+export function MemberAvatar(props: { name: string; small?: boolean }) {
+  return (
+    <span
+      class="at-member-avatar"
+      classList={{ "is-small": props.small }}
+      style={{ "--at-avatar-hue": `${avatarHue(props.name)}` }}
+      aria-hidden="true"
+    >
+      {avatarInitials(props.name)}
+    </span>
+  );
+}
+
 export function Overview(props: { team: TeamView; t: T; onApprove(id: string): Promise<void> }) {
   const done = createMemo(() => props.team.tasks.filter((t) => t.status === "completed").length);
   const percent = createMemo(() => (props.team.tasks.length ? Math.round((done() / props.team.tasks.length) * 100) : 0));
@@ -102,7 +134,9 @@ export function Overview(props: { team: TeamView; t: T; onApprove(id: string): P
       </section>
       <section class="at-panel-card">
         <h3 class="at-section-title at-title">{props.t("tasks")}</h3>
-        <For each={props.team.tasks}>{(task) => <TaskRow task={task} t={props.t} />}</For>
+        <div class="at-task-list">
+          <For each={props.team.tasks}>{(task) => <TaskRow task={task} t={props.t} />}</For>
+        </div>
       </section>
     </div>
   );
@@ -201,11 +235,16 @@ function MemberFacts(props: { member: MemberLike; t: T }) {
   );
 }
 
-/** Roster cell in the team panel: one grid track, hover-highlighted as a unit. */
+/** Roster card in the team panel: avatar, name, status, stacked. */
 export function MemberRow(props: { member: MemberLike; t: T }) {
   return (
     <div class="at-member-cell">
-      <MemberFacts member={props.member} t={props.t} />
+      <MemberAvatar name={props.member.name} />
+      <span class="at-member-name" title={props.member.name}>{props.member.name}</span>
+      <Show when={props.member.role}>
+        <span class="at-member-role" title={props.member.role}>{props.member.role}</span>
+      </Show>
+      <MemberTag status={props.member.status} t={props.t} />
     </div>
   );
 }
@@ -214,6 +253,7 @@ export function MemberRow(props: { member: MemberLike; t: T }) {
 export function MemberChip(props: { member: MemberLike; t: T }) {
   return (
     <span class="at-member-chip">
+      <MemberAvatar name={props.member.name} small />
       <MemberFacts member={props.member} t={props.t} />
     </span>
   );
