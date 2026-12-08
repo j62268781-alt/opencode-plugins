@@ -267,7 +267,9 @@ try {
   changeHandlers.at(-1)({ currentTarget: { value: previousTeam.id } });
   await waitForText("Recorded task result\nSecond line");
   assert.ok(renderedText.has("Persisted task"));
-  assert.ok(renderedText.has("completed"));
+  // Task status pills are localized (the fake host locale is zh-CN), so the
+  // contract is the zh label, not the raw "completed" token.
+  assert.ok(renderedText.has("已完成"));
 } finally {
   stopHistoryPanel?.();
   stopHistoryServer?.();

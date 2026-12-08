@@ -1,6 +1,7 @@
 /** ```agent-teams fenced block → transcript card. Body is the JSON the captain prints after create/edit. */
 import { For, Show } from "solid-js";
-import { statusBorder, statusColor } from "./ActivityPanel.tsx";
+import { MemberChip, Pill } from "./ActivityPanel.tsx";
+import type { Translator } from "./locales.ts";
 
 export interface CardPayload {
   teamId: string;
@@ -23,7 +24,7 @@ export function parseCard(code: string): CardPayload | undefined {
   }
 }
 
-export function TeamCard(props: { payload: CardPayload; approveLabel: string; onApprove(): Promise<void> }) {
+export function TeamCard(props: { payload: CardPayload; approveLabel: string; t: Translator; onApprove(): Promise<void> }) {
   const done = () => (props.payload.tasks ?? []).filter((t) => t.status === "completed").length;
   return (
     <div class="at-card" style={{ padding: "10px 12px", "border-radius": "10px", border: "1px solid var(--at-st-claimed-border)", background: "var(--at-bg-card)", color: "var(--at-text)", "font-size": "12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
@@ -39,21 +40,16 @@ export function TeamCard(props: { payload: CardPayload; approveLabel: string; on
       </Show>
       <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap" }}>
         <For each={props.payload.members ?? []}>
-          {(member) => (
-            <span style={{ "border-radius": "999px", padding: "1px 8px", background: "var(--at-bg-row)", border: "1px solid var(--at-border)", "font-size": "11px" }}>
-              {member.name}
-              <Show when={member.role}> · {member.role}</Show>
-            </span>
-          )}
+          {(member) => <MemberChip member={member} t={props.t} />}
         </For>
       </div>
-      <div style={{ display: "flex", "flex-direction": "column", gap: "2px" }}>
+      <div style={{ display: "flex", "flex-direction": "column", gap: "4px" }}>
         <For each={props.payload.tasks ?? []}>
           {(task) => (
-            <div style={{ display: "flex", gap: "8px", "align-items": "baseline" }}>
-              <span class="at-mono" style={{ color: "var(--at-text-faint)" }}>{task.id}</span>
-              <span style={{ flex: 1 }}>{task.subject}</span>
-              <span style={{ color: statusColor(task.status ?? "pending"), "font-size": "11px" }}>{task.status}</span>
+            <div class="at-task-line">
+              <span class="at-task-id">{task.id}</span>
+              <span style={{ "min-width": 0, "overflow-wrap": "anywhere" }}>{task.subject}</span>
+              <Pill status={task.status ?? "pending"} t={props.t} />
             </div>
           )}
         </For>

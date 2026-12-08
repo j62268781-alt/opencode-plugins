@@ -1,7 +1,7 @@
 /** Activity panel: team overview + roster, DAG view, mailbox feed. Solid components. */
 import { For, Show, Switch, Match, createMemo } from "solid-js";
 import type { TaskView, TeamView } from "./store.ts";
-import type { createT } from "./locales.ts";
+import { memberStatusKey, taskStatusKey, type createT } from "./locales.ts";
 
 /** Task states map onto the host's semantic token families (see theme.css). */
 const STATUS_TOKENS: Record<string, string> = {
@@ -27,10 +27,36 @@ export function statusBorder(status: string): string {
 
 type T = ReturnType<typeof createT>;
 
-function Pill(props: { status: string }) {
+export function Pill(props: { status: string; t: T }) {
   return (
-    <span class="at-pill" style={{ background: statusBg(props.status), color: statusColor(props.status), border: `1px solid ${statusBorder(props.status)}` }}>
-      {props.status}
+    <span
+      class="at-pill"
+      data-status={props.status}
+      title={props.status}
+      style={{ background: statusBg(props.status), color: statusColor(props.status), border: `1px solid ${statusBorder(props.status)}` }}
+    >
+      {props.t(taskStatusKey(props.status))}
+    </span>
+  );
+}
+
+/** Member status tone: working → in-progress, idle → completed, anything unknown → faint. */
+const MEMBER_TONES: Record<string, string> = { working: "in_progress", idle: "completed" };
+
+export function memberTone(status: string | undefined): string {
+  return MEMBER_TONES[status ?? ""] ?? "pending";
+}
+
+/** Status tag for a roster member: semantic pill colors + localized label. */
+export function MemberTag(props: { status?: string; t: T }) {
+  const tone = () => memberTone(props.status);
+  return (
+    <span
+      class="at-member-tag"
+      data-status={props.status}
+      style={{ background: statusBg(tone()), color: statusColor(tone()), border: `1px solid ${statusBorder(tone())}` }}
+    >
+      {props.t(memberStatusKey(props.status))}
     </span>
   );
 }
@@ -69,59 +95,82 @@ export function Overview(props: { team: TeamView; t: T; onApprove(id: string): P
       <section class="at-panel-card">
         <h3 class="at-section-title">{props.t("members")}</h3>
         <For each={props.team.members}>
-          {(member) => (
-            <div class="at-member-row">
-              <span
-                style={{
-                  width: "8px",
-                  height: "8px",
-                  "border-radius": "50%",
-                  display: "inline-block",
-                  background: member.status === "working" ? statusColor("in_progress") : member.status === "idle" ? statusColor("completed") : "var(--at-text-faint)",
-                }}
-              />
-              <strong>{member.name}</strong>
-              <Show when={member.role}>
-                <span style={{ color: "var(--at-text-muted)" }}>{member.role}</span>
-              </Show>
-              <span style={{ color: "var(--at-text-muted)", "margin-left": "auto", "font-size": "11px" }}>{member.status}</span>
-            </div>
-          )}
+          {(member) => <MemberRow member={member} t={props.t} />}
         </For>
       </section>
       <section class="at-panel-card">
         <h3 class="at-section-title">{props.t("tasks")}</h3>
-        <For each={props.team.tasks}>{(task) => <TaskRow task={task} />}</For>
+        <For each={props.team.tasks}>{(task) => <TaskRow task={task} t={props.t} />}</For>
       </section>
     </div>
   );
 }
 
-function TaskRow(props: { task: TaskView }) {
+function TaskRow(props: { task: TaskView; t: T }) {
   return (
     <div class="at-task-row">
-      <span class="at-mono" style={{ color: "var(--at-text-faint)" }}>{props.task.id}</span>
+      <span class="at-task-id">{props.task.id}</span>
       <div class="at-task-text">
-        {props.task.subject}
-        <Show when={props.task.assignee}>
-          <span style={{ color: "var(--at-text-muted)" }}> · {props.task.assignee}</span>
-        </Show>
-        <Show when={props.task.dependencies.length}>
-          <span style={{ color: "var(--at-text-faint)", "font-size": "10px" }}> ← {props.task.dependencies.join(",")}</span>
-        </Show>
+        <div class="at-task-subject">
+          {props.task.subject}
+          <Show when={props.task.assignee}>
+            <span class="at-task-meta"> · {props.task.assignee}</span>
+          </Show>
+          <Show when={props.task.dependencies.length}>
+            <span class="at-task-dep"> ← {props.task.dependencies.join(",")}</span>
+          </Show>
+        </div>
         <Show when={props.task.output}>
-          <div style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere", color: "var(--at-text-muted)", "margin-top": "4px" }}>
-            {props.task.output}
-          </div>
+          <div class="at-task-output">{props.task.output}</div>
         </Show>
       </div>
-      <Pill status={props.task.status} />
+      <Pill status={props.task.status} t={props.t} />
     </div>
   );
 }
 
+export interface MemberLike {
+  name: string;
+  role?: string;
+  status?: string;
+}
+
+/** Shared anatomy: status dot + stacked name (title) / role (subtitle) + status tag. */
+function MemberFacts(props: { member: MemberLike; t: T }) {
+  return (
+    <>
+      <span class="at-member-dot" style={{ background: statusColor(memberTone(props.member.status)) }} />
+      <span class="at-member-main">
+        <span class="at-member-name" title={props.member.name}>{props.member.name}</span>
+        <Show when={props.member.role}>
+          <span class="at-member-role" title={props.member.role}>{props.member.role}</span>
+        </Show>
+      </span>
+      <MemberTag status={props.member.status} t={props.t} />
+    </>
+  );
+}
+
+/** Roster row in the team panel. */
+export function MemberRow(props: { member: MemberLike; t: T }) {
+  return (
+    <div class="at-member-row">
+      <MemberFacts member={props.member} t={props.t} />
+    </div>
+  );
+}
+
+/** Same anatomy, chip-sized, for the transcript team card. */
+export function MemberChip(props: { member: MemberLike; t: T }) {
+  return (
+    <span class="at-member-chip">
+      <MemberFacts member={props.member} t={props.t} />
+    </span>
+  );
+}
+
 /** Layered DAG: rows = topological depth, columns = order within row. Pure CSS flex. */
-export function DagView(props: { team: TeamView }) {
+export function DagView(props: { team: TeamView; t: T }) {
   const depths = createMemo(() => {
     const depth = new Map<string, number>();
     const calc = (id: string, guard = 0): number => {
@@ -167,7 +216,7 @@ export function DagView(props: { team: TeamView }) {
                   <div style={{ "font-weight": 500 }}>{task.subject}</div>
                   <div style={{ display: "flex", "justify-content": "space-between", "margin-top": "4px" }}>
                     <span style={{ color: "var(--at-text-muted)", "font-size": "10px" }}>{task.assignee ?? "unassigned"}</span>
-                    <Pill status={task.status} />
+                    <Pill status={task.status} t={props.t} />
                   </div>
                 </div>
               )}

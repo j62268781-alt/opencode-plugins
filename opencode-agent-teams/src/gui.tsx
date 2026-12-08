@@ -85,7 +85,7 @@ function PanelRoot(props: { session: MountedSession; dark: boolean; t: ReturnTyp
           <Overview team={store.team()!} t={t} onApprove={approve} />
         </Show>
         <Show when={view() === "dag"}>
-          <DagView team={store.team()!} />
+          <DagView team={store.team()!} t={t} />
         </Show>
         <Show when={view() === "mail"}>
           <MailView_ messages={store.mail()} t={t} />
@@ -214,7 +214,7 @@ export default Plugin.define({
       render: (props) => {
         const payload = parseCard(props.code);
         if (!payload) return;
-        return <TeamCard payload={payload} approveLabel={t("approve")} onApprove={() => approveCard(props)} />;
+        return <TeamCard payload={payload} approveLabel={t("approve")} t={t} onApprove={() => approveCard(props)} />;
       },
     });
 

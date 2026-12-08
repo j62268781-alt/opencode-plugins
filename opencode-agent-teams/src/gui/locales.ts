@@ -17,6 +17,17 @@ const STRINGS = {
     "progress": "{done}/{total} tasks done",
     "members": "Members",
     "tasks": "Tasks",
+    "member.idle": "idle",
+    "member.working": "working",
+    "member.removed": "removed",
+    "member.unknown": "unknown",
+    "task.pending": "pending",
+    "task.claimed": "claimed",
+    "task.in_progress": "in progress",
+    "task.completed": "completed",
+    "task.failed": "failed",
+    "task.cancelled": "cancelled",
+    "task.unknown": "unknown",
     "mail.empty": "No mailbox traffic yet.",
     "mail.latest": "Recent mailbox traffic",
   },
@@ -37,17 +48,58 @@ const STRINGS = {
     "progress": "已完成 {done}/{total} 项任务",
     "members": "成员",
     "tasks": "任务",
+    "member.idle": "空闲",
+    "member.working": "工作中",
+    "member.removed": "已移出",
+    "member.unknown": "未知",
+    "task.pending": "待办",
+    "task.claimed": "已认领",
+    "task.in_progress": "进行中",
+    "task.completed": "已完成",
+    "task.failed": "失败",
+    "task.cancelled": "已取消",
+    "task.unknown": "未知",
     "mail.empty": "暂无邮箱动态。",
     "mail.latest": "近期邮箱动态",
   },
 } as const;
 
 export type LocaleKey = keyof typeof STRINGS["en"];
+export type Translator = (key: LocaleKey, vars?: Record<string, string | number>) => string;
 
-export function createT(locale: string | undefined): (key: LocaleKey, vars?: Record<string, string | number>) => string {
+/** Backend member statuses (see server/types.ts MemberStatus) → label keys. */
+const MEMBER_STATUS_KEY: Record<string, LocaleKey> = {
+  idle: "member.idle",
+  working: "member.working",
+  removed: "member.removed",
+};
+
+/** Any value a backend may add later degrades to the "unknown" label instead of a raw token. */
+export function memberStatusKey(status: string | undefined): LocaleKey {
+  const key = status === undefined ? undefined : MEMBER_STATUS_KEY[status];
+  return key ?? "member.unknown";
+}
+
+/** Task statuses (server/types.ts TaskStatus) → label keys, with the same unknown fallback. */
+const TASK_STATUS_KEY: Record<string, LocaleKey> = {
+  pending: "task.pending",
+  claimed: "task.claimed",
+  in_progress: "task.in_progress",
+  completed: "task.completed",
+  failed: "task.failed",
+  cancelled: "task.cancelled",
+};
+
+export function taskStatusKey(status: string | undefined): LocaleKey {
+  const key = status === undefined ? undefined : TASK_STATUS_KEY[status];
+  return key ?? "task.unknown";
+}
+
+export function createT(locale: string | undefined): Translator {
   const table = STRINGS[(locale ?? "").toLowerCase().startsWith("zh") ? "zh" : "en"];
   return (key, vars) => {
-    let text: string = table[key] ?? STRINGS.en[key] ?? key;
+    // A locale table missing a key falls back to English, never to the raw key.
+    let text: string = table[key] ?? STRINGS.en[key];
     if (vars) {
       for (const [k, v] of Object.entries(vars)) text = text.replace(`{${k}}`, String(v));
     }

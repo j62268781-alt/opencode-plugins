@@ -183,14 +183,145 @@
 
 .at-member-row,
 .at-task-row {
-  display: flex;
-  align-items: center;
   gap: 8px;
   padding: 8px 0;
 }
 
+/* Roster row: dot + stacked name/role + status tag. Every cell may shrink, so a
+   long role truncates with an ellipsis instead of squeezing the member name. */
+.at-member-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.at-member-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.at-member-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.at-member-name,
+.at-member-role {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.at-member-name {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.at-member-role {
+  color: var(--at-text-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.at-member-tag {
+  flex: 0 0 auto;
+  align-self: center;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+/* Transcript card chip: same stacked anatomy at chip scale. */
+.at-member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--at-border);
+  border-radius: 8px;
+  background: var(--at-bg-row);
+}
+
+.at-member-chip .at-member-name {
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.at-member-chip .at-member-role {
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.at-member-chip .at-member-tag {
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 14px;
+}
+
+/* Task row: fixed id column, content column (subject + meta + output share one
+   left edge), status column. Grid keeps every row's subject aligned no matter
+   whether the id reads t1 or t10. */
 .at-task-row {
-  align-items: baseline;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  min-width: 0;
+}
+
+.at-task-id {
+  box-sizing: border-box;
+  display: inline-block;
+  min-width: 26px;
+  padding: 0 4px;
+  border: 1px solid var(--at-border);
+  border-radius: 4px;
+  background: var(--at-bg-row);
+  color: var(--at-text-muted);
+  font-family: var(--v2-text-font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.at-task-subject {
+  min-width: 0;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.at-task-meta {
+  color: var(--at-text-muted);
+}
+
+.at-task-dep {
+  color: var(--at-text-faint);
+  font-size: 10px;
+}
+
+.at-task-output {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--at-border);
+  color: var(--at-text-muted);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .at-section-title + :is(.at-member-row, .at-task-row) {
@@ -203,7 +334,15 @@
 }
 
 .at-task-text {
-  flex: 1;
+  min-width: 0;
+}
+
+/* Compact task line inside the transcript team card (same columns as the panel). */
+.at-task-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
   min-width: 0;
 }
 
