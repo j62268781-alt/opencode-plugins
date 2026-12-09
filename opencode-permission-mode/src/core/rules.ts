@@ -16,6 +16,8 @@
  * before an `allow` is consulted, so a rule can skip a review, never a guard.
  */
 
+import { commandSegments } from "./shell/scripts.js"
+
 export type RuleDecision = "allow" | "prompt-user" | "forbid"
 
 export interface PrefixRule {
@@ -104,16 +106,51 @@ export interface RuleMatch {
   readonly prefix: string
 }
 
-/** The most restrictive rule whose prefix begins the command. */
+/** The most restrictive rule that applies to the line. */
 export function matchRule(command: string, rules: readonly PrefixRule[]): RuleMatch | undefined {
   if (rules.length === 0) return undefined
-  const words = command.trim().replace(/\s+/g, " ").split(" ")
+  // A rule proves a *command*, not a line: every segment of a chain must begin
+  // with the same prefix. A line the tokenizer cannot split but that still names
+  // a chain operator outside quotes cannot be proven by an allow rule.
+  const segments = commandSegments(command)
+  const unsplittable = segments === undefined && hasUnquotedOperator(command)
+  const commands = segments ?? [command]
   let match: RuleMatch | undefined
   for (const rule of rules) {
-    if (rule.prefix.length > words.length) continue
-    if (!rule.prefix.every((word, index) => words[index] === word)) continue
+    const hits = commands.map((segment) => {
+      const words = segment.trim().replace(/\s+/g, " ").split(" ")
+      if (rule.prefix.length > words.length) return false
+      return rule.prefix.every((word, index) => words[index] === word)
+    })
+    // An `allow` is only as strong as its weakest segment: it needs every segment
+    // to match. A `forbid` or `prompt-user` states a boundary the line crosses,
+    // so one matching segment is enough — a chain must not carry a command past
+    // the rule that names it, and an unsplittable line can still cross it.
+    const applies = rule.decision === "allow"
+      ? !unsplittable && hits.length > 0 && hits.every(Boolean)
+      : hits.some(Boolean)
+    if (!applies) continue
     if (match && SEVERITY[rule.decision] <= SEVERITY[match.decision]) continue
     match = { decision: rule.decision, prefix: rule.prefix.join(" ") }
   }
   return match
+}
+
+/** `;`, `|` or `&` that is not inside a quoted span. */
+function hasUnquotedOperator(command: string): boolean {
+  let quote: string | undefined
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index]!
+    if (quote) {
+      if (char === "\\" && quote === '"') index++
+      else if (char === quote) quote = undefined
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      continue
+    }
+    if (char === ";" || char === "|" || char === "&") return true
+  }
+  return false
 }

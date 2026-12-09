@@ -22,7 +22,7 @@ import { destructiveGuard } from "./destructive.js"
 import { normalizeCommand, type DecisionGate, type DecisionSource } from "../log.js"
 import { insideWorkspace, isProtectedWrite, resolve, sensitivePath, underScratch } from "./paths.js"
 import { isRoutineCommand } from "./routine.js"
-import { matchRule, severity, type PrefixRule, type RuleMatch } from "./rules.js"
+import { matchRule, type PrefixRule, type RuleMatch } from "./rules.js"
 import {
   commandPaths,
   commandSegments,
@@ -85,13 +85,22 @@ function isReadOnlyShell(source: string, settings: DecisionSettings): boolean {
   return isReadOnlyCommand(source) || (settings.readOnlyInlineScripts && isReadOnlyInlineScript(source))
 }
 
-/** Configured rules, most restrictive match over every resource of the call. */
+/** The most restrictive match over a whole call, asymmetric on purpose. */
 function worstRule(resources: readonly string[], rules: readonly PrefixRule[]): RuleMatch | undefined {
-  return resources.reduce<RuleMatch | undefined>((worst, resource) => {
-    const match = matchRule(resource, rules)
-    if (!match) return worst
-    return !worst || severity(match.decision) > severity(worst.decision) ? match : worst
-  }, undefined)
+  const matches = resources.map((resource) => matchRule(resource, rules))
+  // A forbid is a guard: any single resource can raise it.
+  const forbidden = matches.find((match) => match?.decision === "forbid")
+  if (forbidden) return forbidden
+  // A prompt-user rule pins a boundary the project chose to ask about, so any
+  // resource that names it asks.
+  const prompted = matches.find((match) => match?.decision === "prompt-user")
+  if (prompted) return prompted
+  // An allow proves a whole call only when every resource is covered: one
+  // unmatched resource falls through to the reviewer instead of being hidden by
+  // the ones a rule happened to name.
+  const allowed = matches.find((match) => match?.decision === "allow")
+  if (allowed && matches.every(Boolean)) return allowed
+  return undefined
 }
 
 export function classify(input: ClassifyInput): Verdict {
@@ -106,18 +115,19 @@ export function classify(input: ClassifyInput): Verdict {
   const protectedEdit = isEdit && editTargets.some(isProtectedWrite)
   const amend = isShell && resources.some((resource) => /\bgit(?:\.exe)?\s+commit\s+--am/i.test(resource))
 
-  // A concrete native allow rule is the user's own decision. For an edit it
-  // proves the call, except a protected write. For the shell it is consulted
-  // after the guards, below: a rule can skip a review, never a guard.
-  if (isEdit && hasSpecificAllow(rules, action, resources) && !protectedEdit) {
-    return { effect: "allow", gate: "concrete-allow-rule" }
-  }
-
   if (isEdit) {
     // A credential is not a boundary to cross: reading or writing one is a hard
     // block, so neither a rule nor an "always" reply can open it.
     const sensitiveEdit = editTargets.map((target) => sensitivePath(target, root)).find(Boolean)
     if (sensitiveEdit) return { effect: "deny", gate: "sensitive-path", reason: sensitiveEdit }
+    // A concrete native allow rule is the user's own decision. For an edit it
+    // proves the call, except a protected write: a credential is denied above
+    // and a surface the model judges is never skipped by a rule. For the shell
+    // it is consulted after the guards, below: a rule can skip a review, never
+    // a guard.
+    if (hasSpecificAllow(rules, action, resources) && !protectedEdit) {
+      return { effect: "allow", gate: "concrete-allow-rule" }
+    }
     // An "always" reply on a path is the user's decision, so the next attempt at
     // the same file must not ask again.
     const approvedTarget = (target: string) => {
@@ -134,6 +144,10 @@ export function classify(input: ClassifyInput): Verdict {
       (target) => !insideWorkspace(root, target) && !underScratch(target, settings.scratch) && !approvedTarget(target),
     )
     if (boundaryEdit) return { effect: "ask", gate: "outside-write", reason: boundaryEdit }
+    // A file that runs code or holds configuration later is a surface the model
+    // judges, whatever directory it sits in: neither a scratch root nor an
+    // "always" reply may skip the reviewer for it.
+    if (protectedEdit) return { effect: "unknown" }
     if (editTargets.some((target) => !insideWorkspace(root, target) && approvedTarget(target))) {
       return { effect: "allow", gate: "trusted", source: "user" }
     }
@@ -141,9 +155,6 @@ export function classify(input: ClassifyInput): Verdict {
     if (editTargets.some((target) => !insideWorkspace(root, target))) {
       return { effect: "allow", gate: "scratch-write" }
     }
-    // A file that runs code or holds configuration later is a surface the model
-    // judges rather than a rule that cannot read the edit's intent.
-    if (protectedEdit) return { effect: "unknown" }
     return { effect: "allow", gate: "edit-inside" }
   }
 
