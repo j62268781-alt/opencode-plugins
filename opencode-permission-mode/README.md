@@ -71,14 +71,18 @@ Every call runs the same three steps, in this order. The classifier is one file
      non-shell action (`question`, web, subagents, MCP, code mode).
    - **deny** — proven catastrophic, with no model and no human: `rm -rf /`, `git push --force`,
      `git reset --hard`, `stash drop`, `sudo`, `mkfs`, `chmod 777`, `curl … | bash`, a
-     supervision-bypass flag, `gh repo delete`, or a `forbid` prefix rule. A few are authorized by
+     supervision-bypass flag, `gh repo delete`, or a `forbid` prefix rule. `git checkout` and
+     `git restore` that name paths (`git checkout -- <paths>`, `git checkout <rev> -- <paths>`,
+     `git restore <paths>`, `git restore --source <rev> <paths>`) overwrite the working tree and
+     discard uncommitted work, so they are denied the same way. A few are authorized by
      your latest request (force push, discarding work, a named IaC stack). Wrappers (`sudo`, `env`,
      `trap`, `bash -lc`) are unwrapped up to 8 levels; deeper nesting is denied. A credential path
      is denied the same way, for every tool: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`,
      `~/.config/gh`, `~/.config/gcloud`, an env file (`.env`, but not `.env.example`), a
      private-key or keystore name, `~/.npmrc`, `~/.netrc`, `.git-credentials`, `auth.json`, and the
-     shell-history files. The path is found in an argument, a redirect or a `--flag=value`, so
-     `cat`, `cp`, `curl -T` and `sed` are all blocked, and the block reads the symlink target too.
+     shell-history files. The path is found in an argument, a redirect, a `--flag=value` or an
+     `@file` upload (`curl -d @.env`, `gh api -f x=@.env`), so `cat`, `cp`, `curl -T` and `sed` are
+     all blocked, and the block reads the symlink target too.
      A file-name pattern only counts outside the workspace, so a test fixture named `key.pem` stays
      readable. This block never escalates to a prompt and cannot be approved. Writing into a disk
      or kernel device (`/dev/sda`, `/dev/rdisk2`, `/dev/nvme0n1`, `/dev/mem`) is denied the same
@@ -169,10 +173,15 @@ Configure the gate in an `autoMode` block and the models in `reviewer`:
   `resource` is a command prefix, not a glob: every word must match and the arguments after it are
   free, which a trailing ` *` spells the native way. Any other `*` is refused, as are shell syntax
   and a single-word `allow` whose command is a bare interpreter (`python`, `npm`, `rm`).
-  `effect` is `allow`, `prompt-user` or `forbid`, and the most restrictive match wins. Matching
-  compares whole words, so `npm test` never matches `npm testx`. An `allow` rule is consulted only
-  after destructive actions, boundary writes and protected writes are decided — a rule can skip a
-  review, never a guard.
+  `effect` is `allow`, `prompt-user` or `forbid`, and the most restrictive match among the rules
+  that apply wins. Matching compares whole words, so `npm test` never matches `npm testx`. A rule
+  proves a command, not a line, and the two directions are not symmetric: an `allow` applies only
+  when every segment of a `&&`, `|` or `;` chain begins with its prefix (a line the tokenizer
+  cannot split is never allowed by a rule), while a `forbid` or `prompt-user` applies as soon as
+  one segment — or the whole line, when it cannot be split — begins with its prefix. A boundary is
+  crossed by a single segment, so a chain must not carry it past the rule that names it. An `allow`
+  rule is consulted only after destructive actions, boundary writes and protected writes are
+  decided — a rule can skip a review, never a guard.
 - A command you approve with **always** — or a path you approve that way — is remembered for the
   rest of the session and is allowed when it repeats. A plain command matches by whole-word prefix
   (`npm test` also covers `npm test -- --watch`); a command with quotes, redirects or a pipeline,
@@ -198,14 +207,17 @@ Configure the gate in an `autoMode` block and the models in `reviewer`:
 - `autoMode.inlineScripts` decides whether `node -e`, `node -p` and `python -c`/`python - <<EOF`
   programs are checked instead of always reviewed. `"read-only"` lets an inline program that names no
   write, child-process or network call pass the read-only gate; anything that mentions one, and any
-  command the log truncated, still reaches the reviewer. The default is off, because a lexical check
-  cannot see a write that is spelled dynamically (`fs["write"+"FileSync"]`), and the plugin's rule is
-  that a miss falls through to the reviewer, never to an allow.
+  command the log truncated, still reaches the reviewer. The default is off, because the check is a
+  static scan of the text and a string-built call bypasses it — `fs["write"+"FileSync"]`,
+  `"os.system"` assembled at runtime, or a write hidden behind a variable is not seen — and the
+  plugin's rule is that a miss falls through to the reviewer, never to an allow.
 - `autoMode.scratchPaths` names directories outside the workspace where a write is scratch rather than a
-  boundary crossing, e.g. `["$TMPDIR", "/tmp", "~/Downloads"]`. `$TMPDIR`, `$TMP` and `~` are expanded,
-  and `/`, the home directory and its ancestors are dropped because they would turn the workspace
-  boundary off. A path that climbs out of the root (`$TMPDIR/../elsewhere`) still asks, and so does a
-  write anywhere else outside the workspace.
+  boundary crossing, e.g. `["$TMPDIR", "/tmp"]`. `$TMPDIR`, `$TMP` and `~` are expanded, and `/`,
+  the home directory and its ancestors are dropped because they would turn the workspace boundary
+  off. A path that climbs out of the root (`$TMPDIR/../elsewhere`) still asks, and so does a write
+  anywhere else outside the workspace. Only add a directory if it is a system temporary area that
+  the workspace does not own: never a home directory or a repository, because a `.git/hooks`,
+  `.npmrc` or config file written there still runs or configures code.
 - `autoMode.safeDelete` adds directory names whose forced deletion is routine, on top of the
   built-in set (`node_modules`, `dist`, `build`, …).
 - The agent cannot approve its own denial or change its own mode. A shell command that calls
@@ -219,7 +231,10 @@ Configure the gate in an `autoMode` block and the models in `reviewer`:
 "autoMode": {
   "scratchPaths": ["$TMPDIR", "/tmp"],
   "rules": [
-    { "resource": "python scripts/build.py", "effect": "allow" },
+    // A rule proves the command line, not the program it runs. Allow a script
+    // you would run yourself, with its arguments; a rule on an interpreter
+    // would approve whatever that interpreter is later pointed at.
+    { "resource": "npm run lint", "effect": "allow" },
     { "resource": "npm test", "effect": "allow" },
     { "resource": "git push", "effect": "prompt-user" },
     { "resource": "terraform destroy", "effect": "forbid" }
@@ -288,7 +303,9 @@ opencode api post /api/rpc/permission-mode/stats --data '{"input":{}}'
 `stats.candidates` lists commands that were asked at least once, approved at least once, and never
 denied — the shortlist for `autoMode.rules`, written as
 `{ "resource": "<prefix>", "effect": "allow" }`. `npm install` standing there means the installs you
-approved can skip the reviewer; a command with any `deny` never appears.
+approved can skip the reviewer; a command with any `deny` never appears. A candidate becomes an
+`allow` rule, so it covers only a line whose every segment begins with that prefix: split a compound
+line into one candidate per segment, since a prefix that misses a segment does not allow the line.
 
 Approve a logged decision for the rest of the session:
 
