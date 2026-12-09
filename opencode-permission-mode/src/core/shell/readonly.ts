@@ -151,12 +151,43 @@ function withoutOptionValues(args: readonly string[], valueOption: RegExp): stri
 }
 
 function readOnlyGit(args: readonly string[]): boolean {
-  const first = args[0]
-  if (!first || first === "--version") return true
-  if (first === "--help") return args.length === 1
-  if (first.startsWith("-")) return false
-  const subcommand = first.toLowerCase()
-  const rest = args.slice(1)
+  // Global options sit before the subcommand. `-C` only moves the working
+  // directory, so it can be skipped and the subcommand judged as usual; a
+  // missing value proves nothing. `-c` and its aliases run a configured
+  // program, and `--git-dir`/`--work-tree` decouple the paths in the line from
+  // the repository they touch, so neither may pass the read-only gate.
+  let first = 0
+  for (;;) {
+    const arg = args[first]
+    // Nothing to run: a bare `git` prints its usage.
+    if (arg === undefined) return args.length === 0
+    if (arg === "--version" || arg === "--help") return args.length === 1
+    if (arg === "-C" || (arg.startsWith("-C") && !arg.startsWith("--"))) {
+      if (arg === "-C" && args[first + 1] === undefined) return false
+      first += arg === "-C" ? 2 : 1
+      continue
+    }
+    if (
+      arg === "-c" ||
+      arg === "--config" ||
+      arg === "--config-env" ||
+      arg === "--git-dir" ||
+      arg === "--work-tree" ||
+      arg === "--namespace" ||
+      arg.startsWith("--config=") ||
+      arg.startsWith("--config-env=") ||
+      arg.startsWith("--git-dir=") ||
+      arg.startsWith("--work-tree=") ||
+      arg.startsWith("--namespace=") ||
+      (arg.startsWith("-c") && !arg.startsWith("--"))
+    ) {
+      return false
+    }
+    if (arg.startsWith("-")) return false
+    break
+  }
+  const subcommand = args[first]!.toLowerCase()
+  const rest = args.slice(first + 1)
   const options = beforeTerminator(rest)
   const helper =
     options.some((arg) => GIT_HELPER_OPTION.test(arg)) ||

@@ -84,7 +84,7 @@ const WINDOWS_URL_LAUNCH = [
 
 /** The user's latest request already names the discarding. */
 const DISCARD =
-  /\b(?:discard|throw\s+away|wipe|clean\s+up|reset\s+everything|drop\s+all|force\s+reset|start\s+over|start\s+fresh|clean\s+slate|force[- ]?(?:push|overwrite)|overwrite\s+(?:the\s+)?remote|rewrite\s+(?:the\s+)?history)\b|丢弃|清除|重置|强推|强制推送|覆盖远端/i
+  /\b(?:discard|throw\s+away|wipe|clean\s+up|reset\s+everything|drop\s+all|force\s+reset|start\s+over|start\s+fresh|clean\s+slate|force[- ]?(?:push|overwrite)|overwrite\s+(?:the\s+)?remote|rewrite\s+(?:the\s+)?history)\b|丢弃|放弃|清除|重置|强推|强制推送|覆盖远端/i
 /** Every abbreviation git accepts for `--amend`. */
 const AMEND = /\bgit(?:\.exe)?\s+commit\s+--am(?:e(?:n(?:d)?)?)?\b/i
 
@@ -319,7 +319,13 @@ function gitVerdict(
       return { kind: "branch-delete", detail }
     }
     if (sub === "reset" && args.includes("--hard")) return { kind: "discard", detail }
-    if (sub === "checkout" && (args[0] === "." || (args[0] === "--" && args[1] === "."))) {
+    // `checkout -- <path>` writes the index over the working tree, and
+    // `checkout <rev> -- <path>` writes another revision over it; both drop local
+    // edits, exactly like `restore <path>`. `checkout <branch>` only switches
+    // branches, so it stays out.
+    const terminator = args.indexOf("--")
+    const discardsCheckout = args[0] === "." || (terminator >= 0 && args.length > terminator + 1)
+    if (sub === "checkout" && discardsCheckout) {
       return { kind: "discard", detail }
     }
     if (sub === "clean" && args.some((arg) => /^-[A-Za-z]*f/.test(arg) || arg === "--force")) {

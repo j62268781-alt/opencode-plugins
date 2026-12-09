@@ -94,6 +94,96 @@ export function withoutHereStrings(command: string): string {
   return kept.join("\n")
 }
 
+/**
+ * A line that opens a heredoc: the `<<` (or `<<-`) outside quotes, the end of the
+ * delimiter token, and the words that come before it on the same statement.
+ */
+interface HeredocOpen {
+  start: number
+  end: number
+  terminator: string
+  statement: string
+}
+
+const HEREDOC_INTERPRETERS =
+  /^(?:python[\d.]*|pypy[\d.]*|node|nodejs|deno|bun|ruby|perl|php|lua|rscript|julia|swift|dart|groovy|scala|elixir|osascript)$/i
+const HEREDOC_SHELLS = /^(?:ba|z|da|k|a)?sh$|^(?:fish|csh|tcsh|mksh|pwsh|powershell|cmd|cmd\.exe|elvish|xonsh)$/i
+
+function heredocOpen(line: string): HeredocOpen | undefined {
+  let quote: string | undefined
+  for (let index = 0; index < line.length - 1; index++) {
+    const char = line[index]!
+    if (quote) {
+      if (char === "\\" && quote === '"') index++
+      else if (char === quote) quote = undefined
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      continue
+    }
+    if (char !== "<" || line[index + 1] !== "<") continue
+    // `<<<` feeds a string, not a heredoc.
+    if (line[index + 2] === "<") return undefined
+    let cursor = index + 2
+    if (line[cursor] === "-") cursor++
+    while (cursor < line.length && /\s/.test(line[cursor]!)) cursor++
+    const delimiter = /^(?:'([^']*)'|"([^"]*)"|([A-Za-z_][A-Za-z0-9_]*))/.exec(line.slice(cursor))
+    if (!delimiter) return undefined
+    return {
+      start: index,
+      end: cursor + delimiter[0].length,
+      terminator: delimiter[1] ?? delimiter[2] ?? delimiter[3]!,
+      statement: line.slice(0, index),
+    }
+  }
+  return undefined
+}
+
+/**
+ * Text outside a non-shell interpreter's heredoc bodies. A heredoc is stdin for the
+ * command that opens it; Python and Node read it as program text, so a `>` inside it
+ * is a string, not a redirect. A shell reads its body as a script, so its redirects
+ * are real and the body is kept. An unknown consumer is kept too, which is the
+ * conservative side. A body that cannot be closed drops to the end of the command.
+ */
+export function withoutHeredocBodies(command: string): string {
+  if (!command.includes("<<")) return command
+  const kept: string[] = []
+  let terminator: string | undefined
+  let dropBody = false
+  for (const line of command.split(/\r?\n/)) {
+    if (terminator !== undefined) {
+      if (line.trim() === terminator) terminator = undefined
+      else if (!dropBody) kept.push(line)
+      continue
+    }
+    const heredoc = heredocOpen(line)
+    if (!heredoc) {
+      kept.push(line)
+      continue
+    }
+    const words = heredoc.statement
+      .split(/\s*(?:\|\||&&|[;|])\s*/)
+      .pop()!
+      .trim()
+      .split(/\s+/)
+      .map((word) => word.replace(/^.*[\\/]/, "").replace(/\.exe$/i, ""))
+      .filter((word) => !/^\w+=/.test(word))
+    const interpreter = words.some((word) => HEREDOC_INTERPRETERS.test(word))
+    const shell = words.some((word) => HEREDOC_SHELLS.test(word))
+    if (interpreter && !shell) {
+      kept.push(`${line.slice(0, heredoc.start)}<<heredoc${line.slice(heredoc.end)}`)
+      dropBody = true
+    } else {
+      kept.push(line)
+      dropBody = false
+    }
+    terminator = heredoc.terminator
+  }
+  return kept.join("\n")
+}
+
 /** Write targets read from the Bash AST: redirects, writer commands and their arguments. */
 function writeTargetsFromCommands(commands: readonly Command[]): string[] {
   const targets: string[] = []
@@ -215,7 +305,7 @@ function writeTargets(source: string): string[] {
   for (const body of blockBodies(command)) targets.push(...writeTargetsFromText(body))
   // The tokenizer keeps a backslash that Bash treats as an escape, so `$HOME\x` is
   // read here as the path it is; a duplicate target is harmless.
-  if (commands) targets.push(...writeTargetsFromText(command))
+  if (commands) targets.push(...writeTargetsFromText(withoutHeredocBodies(command)))
   return [...new Set(targets)]
 }
 

@@ -98,14 +98,29 @@ function wrappedCommand(args: readonly string[]): string | undefined {
   return undefined
 }
 
+/**
+ * Git's global options that take a value. The value is not an option and not the
+ * subcommand, so the scan must consume it and keep looking: `git -C .. -c x=y log`
+ * hides the `-c` behind a path, and that is still the whole decision.
+ */
+const GIT_VALUE_OPTION = new Set(["-C", "-c", "--config", "--config-env", "--git-dir", "--work-tree", "--namespace"])
+
 /** The global options of git, which sit before the subcommand. */
-function untilSubcommand(args: readonly string[]): string[] {
+function untilSubcommand(args: readonly string[]): { options: string[]; missing?: string } {
   const out: string[] = []
-  for (const arg of args) {
-    if (!arg.startsWith("-")) break
-    out.push(arg)
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (!arg.startsWith("-") || arg === "-") break
+    // A glued `-cname=value` still names a config entry, which can run a program.
+    const option = GIT_VALUE_OPTION.has(arg) ? arg : arg.startsWith("-c") && !arg.startsWith("--") ? "-c" : undefined
+    out.push(option ?? arg)
+    if (option === arg) {
+      // A value option without its value proves nothing; the line is not a read.
+      if (args[index + 1] === undefined) return { options: out, missing: arg }
+      index++
+    }
   }
-  return out
+  return { options: out }
 }
 
 /**
@@ -113,7 +128,10 @@ function untilSubcommand(args: readonly string[]): string[] {
  * undefined when the line is what the command name says it is.
  */
 export function flagExecution(root: string, args: readonly string[]): string | undefined {
-  if (root === "git") return untilSubcommand(args).find((arg) => GIT_EXEC_OPTION.test(arg))
+  if (root === "git") {
+    const { options, missing } = untilSubcommand(args)
+    return options.find((arg) => GIT_EXEC_OPTION.test(arg)) ?? missing
+  }
   if (root === "tar" || root === "bsdtar" || root === "gtar") return args.find((arg) => TAR_EXEC_OPTION.test(arg))
   if (root === "sort") return args.find((arg) => /^--compress-program(?:=|$)/.test(arg))
   // `date -s` sets the clock, which no other tool can undo.
