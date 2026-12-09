@@ -105,6 +105,30 @@ export async function spawnMember(rt, workspace, team, member) {
     });
 }
 /**
+ * One-line label for a dispatch ticket. Without it the assignment prompt lands as a user
+ * bubble, and the machine-readable fence inside it draws as a code block in the transcript.
+ */
+export function assignmentNotice(input) {
+    const subject = input.subject.replace(/\s+/g, " ").trim();
+    return {
+        description: `AgentTeams · assign ${input.taskId}${subject ? ` · ${subject}` : ""}`,
+        metadata: {
+            source: MEMBER_MARKER,
+            teamId: input.teamId,
+            team: input.teamName,
+            taskId: input.taskId,
+            attemptId: input.attemptId,
+        },
+    };
+}
+/** One-line label for the notice that revokes a member's attempt. */
+export function revocationNotice(input) {
+    return {
+        description: `AgentTeams · attempt revoked · ${input.taskId}`,
+        metadata: { source: MEMBER_MARKER, teamId: input.teamId, taskId: input.taskId },
+    };
+}
+/**
  * Wake a session with a host-authored turn. `id` makes retries idempotent (must start with msg_).
  * With a notice, hosts that support `synthetic` show a single timeline row; otherwise it falls back to a prompt.
  */

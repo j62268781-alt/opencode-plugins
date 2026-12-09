@@ -6,7 +6,7 @@ import {
   readMailbox, readTeam, withTeamLock, writeTeam,
 } from "./state.ts";
 import { deliverMail, mailNotice, mailMetadata, mailboxPrompt, readCurrentMailbox } from "./mailbox.ts";
-import { retireMember, spawnMember, wakeMember, wakeSession, interruptMember } from "./members.ts";
+import { interruptMember, retireMember, revocationNotice, spawnMember, wakeMember, wakeSession } from "./members.ts";
 import { kickTeam, kickMember, dependencyOutputs, ownedOpenAttempt } from "./scheduler.ts";
 import { digestWorkspacePaths, isVerdictKind, repairFor, taskKindOf, validateCompletion } from "./quality-gates.ts";
 import type { TeamState, TeamMember, TeamTask, TaskStatus, ReviewVerdict, ReviewFinding, TaskKind } from "./types.ts";
@@ -441,7 +441,7 @@ export function buildTools(rt: Rt, workspace: Workspace): ToolDef[] {
         const old = await memberOf(team, oldAssignee);
         if (old.id) {
           await interruptMember(rt, old);
-          if (to !== CAPTAIN_KEY) await wakeMember(rt, old, `AgentTeams: your attempt on task ${task.id} was revoked by the captain (${input["reason"] ?? "reassigned"}). Stop touching that task and wait for new work.`, "steer");
+          if (to !== CAPTAIN_KEY) await wakeMember(rt, old, `AgentTeams: your attempt on task ${task.id} was revoked by the captain (${input["reason"] ?? "reassigned"}). Stop touching that task and wait for new work.`, "steer", undefined, revocationNotice({ teamId: team.id, taskId: task.id }));
         }
       }
       task.reassigning = false;

@@ -1,6 +1,6 @@
 import { findTeamByCaptain, findTeamByParticipant, newAttemptId, readMailbox, readTeam, withTeamLock, writeTeam, } from "./state.js";
 import { deliverMail, mailNotice, mailMetadata, mailboxPrompt } from "./mailbox.js";
-import { retireMember, spawnMember, wakeMember, wakeSession, interruptMember } from "./members.js";
+import { interruptMember, retireMember, revocationNotice, spawnMember, wakeMember, wakeSession } from "./members.js";
 import { kickTeam, kickMember, dependencyOutputs, ownedOpenAttempt } from "./scheduler.js";
 import { digestWorkspacePaths, isVerdictKind, repairFor, taskKindOf, validateCompletion } from "./quality-gates.js";
 import { CAPTAIN_KEY, defaultGateTasks, isTerminal, sanitizeKey, unsatisfiedDependencies } from "./types.js";
@@ -446,7 +446,7 @@ export function buildTools(rt, workspace) {
                 if (old.id) {
                     await interruptMember(rt, old);
                     if (to !== CAPTAIN_KEY)
-                        await wakeMember(rt, old, `AgentTeams: your attempt on task ${task.id} was revoked by the captain (${input["reason"] ?? "reassigned"}). Stop touching that task and wait for new work.`, "steer");
+                        await wakeMember(rt, old, `AgentTeams: your attempt on task ${task.id} was revoked by the captain (${input["reason"] ?? "reassigned"}). Stop touching that task and wait for new work.`, "steer", undefined, revocationNotice({ teamId: team.id, taskId: task.id }));
                 }
             }
             task.reassigning = false;

@@ -61,7 +61,9 @@ async function call(name, sessionID, input = {}) {
 }
 const team = async () => JSON.parse(await readFile(join(ws, ".agent-teams", "demo", "team.json"), "utf8"));
 const memberSession = (name) => [...sessions.values()].find((s) => s.metadata?.["agent-teams"]?.member === name)?.id;
-const assignmentsTo = (sessionID) => prompts.filter((p) => p.sessionID === sessionID && p.text?.startsWith("AgentTeams task assignment"));
+// Assignments now arrive as synthetic notices; older hosts get them as plain prompts.
+const assignmentsTo = (sessionID) =>
+  [...synthetics, ...prompts].filter((p) => p.sessionID === sessionID && p.text?.startsWith("AgentTeams task assignment"));
 const rpcCtx = () => ({ signal: new AbortController().signal, error: {} });
 
 sessions.set("cap", { id: "cap", agent: "build" });
@@ -104,6 +106,17 @@ assert.equal(assignmentsTo(frontend).length, 1);
 assert.match(assignmentsTo(frontend)[0].text, /```agent-teams-task/);
 assert.match(assignmentsTo(frontend)[0].text, /"taskId": "t1"/);
 assert.match(assignmentsTo(frontend)[0].text, /"attemptId": "/);
+// The assignment is a timeline label, not a user bubble holding the machine-readable fence.
+const assignment = synthetics.find((p) => p.sessionID === frontend && p.text?.startsWith("AgentTeams task assignment"));
+assert.ok(assignment, "assignment woken with a timeline notice");
+assert.equal(assignment.description, `AgentTeams · assign t1 · ${state.tasks[0].subject.replace(/\s+/g, " ").trim()}`);
+assert.equal(assignment.delivery, "steer");
+assert.match(assignment.id, /^msg_at_demo_t1_a\d+$/);
+assert.equal(assignment.metadata.source, "agent-teams");
+assert.equal(assignment.metadata.teamId, "demo");
+assert.equal(assignment.metadata.taskId, "t1");
+assert.equal(assignment.metadata.attemptId, state.tasks[0].attemptId);
+assert.ok(!prompts.some((p) => p.sessionID === frontend && p.text?.includes("```agent-teams-task")), "no user bubble carries the assignment fence");
 assert.equal((await rpcHandlers.list({}, rpcCtx())).teams[0].active, true);
 
 // stale attempt fencing
@@ -196,6 +209,12 @@ delete ctx.session.synthetic;
 await call("agent_teams_send_message", frontend, { teamId: "demo", to: "captain", content: "fallback path" });
 ctx.session.synthetic = syntheticFn;
 assert.ok(prompts.some((p) => p.sessionID === "cap" && p.text?.includes("fallback path")), "falls back to prompt when synthetic is missing");
+
+// the revoke notice keeps the same one-line shape
+const { revocationNotice } = await import("../dist/server/members.js");
+const revoked = revocationNotice({ teamId: "demo", taskId: "t2" });
+assert.equal(revoked.description, "AgentTeams · attempt revoked · t2");
+assert.deepEqual(revoked.metadata, { source: "agent-teams", teamId: "demo", taskId: "t2" });
 
 // 6. RPC surface used by the panel ------------------------------------------------
 // completed = requirements, implementation, repair, verification re-run, review, integration (t3 stays failed)

@@ -1,6 +1,6 @@
 import { readTeam, writeTeam, newAttemptId, withTeamLock } from "./state.js";
 import { dependenciesSatisfied } from "./types.js";
-import { wakeMember } from "./members.js";
+import { assignmentNotice, wakeMember } from "./members.js";
 import { assignmentPrompt } from "../shared/protocol.js";
 import { contractStaleness, teamSettled } from "./quality-gates.js";
 /** Completed ancestor outputs, topologically ordered, capped per dependency. */
@@ -60,7 +60,14 @@ async function dispatch(rt, workspace, team, member, task) {
         dependencyOutputs: dependencyOutputs(team, task.id),
     }) + (stale.length ? `\n\nStale evidence warnings:\n${stale.map((s) => `- ${s}`).join("\n")}` : "");
     const id = `msg_at_${team.id}_${task.id}_a${task.attempt}`;
-    const ok = await wakeMember(rt, member, text, "steer", id);
+    const notice = assignmentNotice({
+        teamId: team.id,
+        teamName: team.name,
+        taskId: task.id,
+        attemptId,
+        subject: task.subject,
+    });
+    const ok = await wakeMember(rt, member, text, "steer", id, notice);
     if (!ok) {
         // Wake failed: unwind the claim so the task returns to the ready pool.
         const fresh = await readTeam(workspace, team.id);
