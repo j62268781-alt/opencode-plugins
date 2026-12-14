@@ -348,7 +348,11 @@ function inlineProgramIsReadOnly(source: string): boolean {
       // The shell tool folds the heredoc onto one line, so the body may start right
       // after the delimiter and end right before the closing word.
       const heredoc = /^\s*(?:python3?|py)\s+-\s*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*([\s\S]*?)\s*\2\s*$/.exec(source)
+      // `node - <<'JS' ... JS` is the same shape: the body is the program.
+      const nodeHeredoc =
+        /^\s*(?:node|nodejs)\s+(?:--input-type=(?:module|commonjs)\s+)?-\s*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*([\s\S]*?)\s*\2\s*$/.exec(source)
       if (heredoc) code = heredoc[3]
+      else if (nodeHeredoc) code = nodeHeredoc[3]
     }
   }
   if (code === undefined || code.length === 0 || code.length > MAX_INLINE_CODE) return false

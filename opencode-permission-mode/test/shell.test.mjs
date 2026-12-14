@@ -162,10 +162,15 @@ test("an inline program that only reads is read-only", () => {
   assert.equal(isReadOnlyInlineScript("node -p '1+1'"), true)
   assert.equal(isReadOnlyInlineScript("python3 -c 'print(open(\"a\").read())'"), true)
   assert.equal(isReadOnlyInlineScript("python3 - <<'EOF'\nprint(1)\nEOF"), true)
+  assert.equal(isReadOnlyInlineScript("node - <<'JS'\nconsole.log(require('fs').readFileSync('a','utf8'))\nJS"), true)
+  assert.equal(isReadOnlyInlineScript("node --input-type=module - <<'JS'\nimport fs from 'node:fs'\nconsole.log(fs.readdirSync('.'))\nJS"), true)
   // Anything that writes, spawns or reaches the network is not.
   assert.equal(isReadOnlyInlineScript('node -e \'require("fs").writeFileSync("a","x")\''), false)
   assert.equal(isReadOnlyInlineScript('node -e \'require("child_process").execSync("rm -rf x")\''), false)
   assert.equal(isReadOnlyInlineScript("python3 - <<'EOF'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF"), false)
+  // A node heredoc that writes or spawns is not read-only either.
+  assert.equal(isReadOnlyInlineScript("node - <<'JS'\nrequire('fs').writeFileSync('a','x')\nJS"), false)
+  assert.equal(isReadOnlyInlineScript("node - <<'JS'\nrequire('child_process').execSync('rm -rf x')\nJS"), false)
   assert.equal(isReadOnlyInlineScript("python3 -c 'import shutil; shutil.rmtree(\"x\")'"), false)
   // A double-quoted program that expands a variable is not judged here.
   assert.equal(isReadOnlyInlineScript('node -e "$SCRIPT"'), false)

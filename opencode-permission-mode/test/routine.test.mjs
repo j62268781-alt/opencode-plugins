@@ -35,6 +35,20 @@ test("routine test and build commands are recognised", () => {
     "/opt/flutter/bin/dart analyze lib",
     // Formatting the workspace is a routine rewrite, bounded like any other write.
     "dart format lib test",
+    // A build tool that only compiles and checks the project.
+    "mvn test",
+    "mvn -o -q -DskipTests -pl xk-order-core -am compile",
+    'mvn -B -s ~/.m2/settings.xml -DskipTests -Dmaven.test.skip=true -pl core -am compile 2>&1',
+    'mvn -o -B -DskipTests compile > /tmp/xkb_build.log 2>&1',
+    // The environment and the redirect do not change which program runs.
+    'JAVA_HOME=/Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home mvn -o -B compile',
+    'MAVEN_OPTS="-Xss4m" JAVA_HOME=/Library/Java/zulu-8 mvn -q -B compile',
+    'MAVEN_OPTS="-Xss32m -Xmx2g" JAVA_HOME=/Library/Java/zulu-8 "/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin/mvn" -o -llr -B -pl core -DskipTests compile',
+    "FOO=bar npm test",
+    "npx vitest run src/views/sign",
+    "npx -y eslint src/views/sign --max-warnings 0",
+    "npx eslint src/views/sign --max-warnings 0",
+    "npx jest --ci",
   ]) {
     assert.equal(isRoutineCommand(command), true, command)
   }
@@ -59,6 +73,15 @@ test("arbitrary scripts and shell syntax are not routine", () => {
     "npm test && npm run deploy",
     "rm -rf node_modules",
     "flutter test; rm -rf /",
+    // Publishing a Maven build is not a local check.
+    "mvn deploy",
+    "mvn release:prepare",
+    "mvn clean",
+    "mvn dependency:get -Dartifact=com.tcl:pv-order-client:1.0.0",
+    "mvn -B -s ~/.m2/settings.xml deploy",
+    // An assignment with an expansion hides the program.
+    "JAVA_HOME=$JAVA_HOME mvn test",
+    "FOO=bar node app.js",
   ]) {
     assert.equal(isRoutineCommand(command), false, command)
   }

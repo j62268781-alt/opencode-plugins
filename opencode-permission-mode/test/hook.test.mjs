@@ -340,7 +340,9 @@ test("running a script is the only shell case that reaches the reviewer", async 
   for (const command of [
     "npm run deploy",
     "npm run clean",
-    "npx eslint .",
+    // `npx eslint` and `npx vitest` are routine checks now; a formatter that rewrites
+    // the workspace still reaches the reviewer.
+    "npx prettier --write .",
     "cargo clippy",
     "node app.js",
     "node -e 1",
@@ -1379,6 +1381,14 @@ test("rm flags are read as tokens, so order and quoting cannot hide a forced del
   }
   // A build artifact is regenerable, so deleting it is routine.
   for (const command of ["rm -rf ./tmp", "rm -rf node_modules", "rm -rf dist build", "rm -rf /tmp/x"]) {
+    assertEffect(command, undefined)
+  }
+  // A build output nested in a module is the same directory as one at the root.
+  for (const command of [
+    "rm -f xk-core/target/classes/mapper/Log.xml",
+    "rm -rf xk-core/target",
+    "rm -rf packages/ui/dist",
+  ]) {
     assertEffect(command, undefined)
   }
   // Everything after `--` is a path, so `-f` is a file name and not a flag.

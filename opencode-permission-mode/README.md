@@ -37,9 +37,13 @@ broad rule cannot; see below.
   `xargs -I {} cp {} /tmp/x`, `parallel rm ::: a b`. A `xargs` line that runs a reading command
   (`xargs grep -l foo`) is still judged on its own.
 - A routine build or test command from the built-in table: `pytest`, `tsc`, `python -m pytest`,
-  `cargo test|check|build`, `go test`, `npx tsc`, `npm|pnpm|yarn|bun test|run test|lint|build|typecheck|check|compile|verify`,
+  `cargo test|check|build`, `go test`, `npx tsc|eslint|vitest|jest`,
+  `mvn|mvnw compile|test|package|verify|install` and the build-only plugin goals (never `deploy`,
+  `release:*` or `dependency:get`),
+  `npm|pnpm|yarn|bun test|run test|lint|build|typecheck|check|compile|verify`,
   `flutter test|analyze|build|clean|doctor|devices`, `dart analyze|format|test`. A publisher name
-  (`npm run deploy`) is not routine.
+  (`npm run deploy`) is not routine. A leading `NAME=value` run, a quoted executable and an output
+  redirect do not change what the line runs, so `JAVA_HOME=/x mvn -o compile > build.log` is routine.
 - A chain of independent commands when every command in it is proven on its own, such as
   `npm test 2>&1 | grep -E 'pass|fail'` or `git status && git log --oneline -1`. The line is
   split at its top level, so each `|`, `&&`, `||` or `;` element is judged separately. A block,
@@ -204,8 +208,9 @@ Configure the gate in an `autoMode` block and the models in `reviewer`:
   checks before it honours a native `allow`. `deny` / `ask` rules are decided by OpenCode before the
   classifier runs. `autoMode.rules` is the same shape with one deliberate difference: it is a fast
   lane after the guards, so it cannot open a catastrophe — prefer it for allow rules.
-- `autoMode.inlineScripts` decides whether `node -e`, `node -p` and `python -c`/`python - <<EOF`
-  programs are checked instead of always reviewed. `"read-only"` lets an inline program that names no
+- `autoMode.inlineScripts` decides whether `node -e`, `node -p`, `node - <<EOF` and
+  `python -c`/`python - <<EOF` programs are checked instead of always reviewed. `"read-only"` lets an
+  inline program that names no
   write, child-process or network call pass the read-only gate; anything that mentions one, and any
   command the log truncated, still reaches the reviewer. The default is off, because the check is a
   static scan of the text and a string-built call bypasses it — `fs["write"+"FileSync"]`,
@@ -434,8 +439,8 @@ not be able to widen them. A new session starts in `defaultMode` when nothing wa
 | `reviewer.stage1` | `{ provider, id, variant?, type?, reasoningEffort? }` | — | Preferred model for the stage-1 pass. A System One model is called through the decisions API; any other model is called as chat. |
 | `reviewer.contextTurns` | number 1–8 | `5` | Recent **user** turns given to the reviewer. |
 | `autoMode.rules` | `{ action?, resource, effect }[]` | `[]` | Prefix rules in OpenCode's permission shape: `resource` is a command prefix (`"npm test"`, or `"docker compose up *"` for the native spelling), `action` may be omitted, and `effect` is `allow`, `prompt-user` or `forbid`; the most restrictive match wins. A wildcard other than the trailing ` *`, shell syntax and a bare-interpreter `allow` are dropped. A rule never crosses a forbidden action, a protected write or an outside write. |
-| `autoMode.inlineScripts` | `"off"` \| `"read-only"` | `"off"` | Check `node -e`, `node -p` and `python -c`/`python - <<EOF` programs against a write / child-process / network deny list instead of always reviewing them. `"read-only"` lets a program that mentions none of those pass the read-only gate. |
-| `autoMode.safeDelete` | string[] | `[]` | Extra directory names whose forced deletion is routine, on top of the built-in `node_modules`, `dist`, `build`, `.next`, `coverage`, `tmp`, `out`, `target`, `.cache`, `.turbo`, `.parcel-cache`, `storybook-static`, `vendor`, and anything under `/tmp/`. A target containing `..`, or any other path, still reaches the reviewer. |
+| `autoMode.inlineScripts` | `"off"` \| `"read-only"` | `"off"` | Check `node -e`, `node -p`, `node - <<EOF` and `python -c`/`python - <<EOF` programs against a write / child-process / network deny list instead of always reviewing them. `"read-only"` lets a program that mentions none of those pass the read-only gate. |
+| `autoMode.safeDelete` | string[] | `[]` | Extra directory names whose forced deletion is routine, on top of the built-in `node_modules`, `dist`, `build`, `.next`, `coverage`, `tmp`, `out`, `target`, `.cache`, `.turbo`, `.parcel-cache`, `storybook-static`, `vendor`, and anything under `/tmp/`. Each segment of the target is checked, so `rm -rf packages/ui/dist` is routine. A target containing `..`, or one with no such segment, still reaches the reviewer. |
 | `autoMode.scratchPaths` | string[] | `[]` | Directories outside the workspace where a write is scratch, not a boundary crossing. `$TMPDIR`, `$TMP` and `~` are expanded; `/`, the home directory and its ancestors are dropped. A path that resolves out of the root, and any other outside target, still asks. |
 | `defaultMode` | `auto \| full` | `auto` | Mode for a session with nothing stored yet. |
 | `log.enabled` | boolean | `false` | Write the denial sidecar. Off by default: it records command lines. |

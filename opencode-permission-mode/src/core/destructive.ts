@@ -260,8 +260,12 @@ function isSafeDeleteTarget(target: string, extra: readonly string[]): boolean {
   const cleaned = target.replace(/^\.\//, "").replace(/[\\/]+$/, "")
   if (!cleaned || cleaned.includes("..")) return false
   if (cleaned.startsWith("/tmp/")) return true
-  const first = cleaned.split(/[\\/]/)[0] ?? ""
-  return SAFE_DELETE.has(first) || extra.includes(first)
+  // A build output is regenerable wherever it sits: `xk-core/target/classes` is the
+  // same directory as `target`, so the match is on any segment, not only the first.
+  return cleaned
+    .split(/[\\/]/)
+    .filter(Boolean)
+    .some((segment) => SAFE_DELETE.has(segment) || extra.includes(segment))
 }
 
 function rmVerdict(
