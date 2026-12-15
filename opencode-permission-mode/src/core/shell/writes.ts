@@ -3,7 +3,7 @@ import path from "node:path"
 import type { Command } from "unbash"
 import { insideWorkspace, isProtectedWrite } from "../paths.js"
 import { flagWriteTargets } from "./flags.js"
-import { blockBodies, harmlessRedirect, parsedCommands } from "./tokens.js"
+import { blockBodies, blockStatements, harmlessRedirect, parsedCommands, words } from "./tokens.js"
 
 /**
  * Paths a command writes to, read from redirects and the commands that name a
@@ -22,10 +22,10 @@ const WRITER = /^(?:cp|mv|install|rsync|rm|rmdir|tee|touch|truncate|sed|dd|set-c
 const POWERSHELL_WRITER = /^(?:set-content|add-content|out-file|export-csv|export-clixml|new-item|copy-item|move-item|rename-item|remove-item)(?:\.exe)?$/i
 const POWERSHELL_PATH_FLAG = /^(?:-path|-filepath|-literalpath|-destination)$/i
 
-function addTarget(targets: string[], value: string | undefined): void {
+function addTarget(targets: string[], value: string | undefined, optionLike = false): void {
   if (!value) return
   const cleaned = value.replace(/^["']/, "").replace(/["']$/, "")
-  if (!cleaned || cleaned.startsWith("&") || cleaned.startsWith("-")) return
+  if (!cleaned || cleaned.startsWith("&") || (!optionLike && cleaned.startsWith("-"))) return
   if (cleaned.toLowerCase() === "$null" || cleaned === "NUL") return
   // A device write changes no file the boundary protects, and `2>/dev/null` is too
   // common to ask for. Block devices and kernel memory are not device writes here,
@@ -184,6 +184,313 @@ export function withoutHeredocBodies(command: string): string {
   return kept.join("\n")
 }
 
+const MAX_SED_SCRIPT = 8192
+
+/** Inline scripts a sed invocation names, from `-e`/`--expression` or the first argument. */
+function sedScripts(args: readonly string[]): string[] {
+  const scripts: string[] = []
+  let scriptOption = false
+  let scriptSeen = false
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (arg === "--") {
+      if (!scriptOption && !scriptSeen) {
+        const script = args[index + 1]
+        if (script) scripts.push(script)
+      }
+      break
+    }
+    if (arg.startsWith("--")) {
+      if (arg === "--file" || arg.startsWith("--file=")) return []
+      if (arg === "--expression") {
+        const script = args[++index]
+        scriptOption = true
+        if (script !== undefined) {
+          scriptSeen = true
+          scripts.push(script)
+        }
+        continue
+      }
+      if (arg.startsWith("--expression=")) {
+        scriptOption = true
+        scriptSeen = true
+        scripts.push(arg.slice("--expression=".length))
+        continue
+      }
+      if (arg === "--line-length") index++
+      continue
+    }
+    if (arg.startsWith("-") && arg !== "-") {
+      let attached: string | undefined
+      let takesNext = false
+      let file = false
+      for (let pos = 1; pos < arg.length; pos++) {
+        const letter = arg[pos]!
+        if (letter === "i") break
+        if (letter === "f") {
+          file = true
+          break
+        }
+        if (letter === "e") {
+          const rest = arg.slice(pos + 1)
+          if (rest) attached = rest
+          else takesNext = true
+          break
+        }
+      }
+      if (file) return []
+      if (attached !== undefined) {
+        scriptOption = true
+        scriptSeen = true
+        scripts.push(attached)
+        continue
+      }
+      if (takesNext) {
+        const script = args[++index]
+        scriptOption = true
+        if (script !== undefined) {
+          scriptSeen = true
+          scripts.push(script)
+        }
+        continue
+      }
+      if (arg === "-l") index++
+      continue
+    }
+    if (arg === "") continue
+    if (!scriptOption && !scriptSeen) {
+      scripts.push(arg)
+      scriptSeen = true
+    }
+  }
+  return scripts
+}
+
+/**
+ * Files a sed script writes with `w`/`W`, including the `s///w file` flag.
+ * Conservative by design: an unparsed script yields no target, which only
+ * leaves the call to the normal review path.
+ */
+function sedScriptWriteTargets(script: string): string[] {
+  const targets: string[] = []
+  if (script.length > MAX_SED_SCRIPT) return targets
+  let index = 0
+  const skipSpace = () => {
+    while (index < script.length && (script[index] === " " || script[index] === "\t")) index++
+  }
+  const readDestination = () => {
+    let end = index
+    while (end < script.length && script[end] !== "\n" && script[end] !== ";") {
+      if (script[end] === "\\" && end + 1 < script.length) end++
+      end++
+    }
+    const value = script.slice(index, end).trim()
+    index = end
+    if (value) targets.push(value)
+  }
+  const skipAddress = (): boolean => {
+    skipSpace()
+    const char = script[index]
+    if (char === undefined) return false
+    if (/[0-9]/.test(char)) {
+      index++
+      while (index < script.length && /[0-9~+]/.test(script[index]!)) index++
+      return true
+    }
+    if (char === "$") {
+      index++
+      return true
+    }
+    if (char === "/") {
+      index++
+      while (index < script.length && script[index] !== "/") {
+        if (script[index] === "\\") index++
+        index++
+      }
+      index++
+      return true
+    }
+    if (char === "\\") {
+      const delimiter = script[index + 1]
+      if (delimiter === undefined) return false
+      index += 2
+      while (index < script.length && script[index] !== delimiter) {
+        if (script[index] === "\\") index++
+        index++
+      }
+      index++
+      return true
+    }
+    return false
+  }
+  while (index < script.length) {
+    skipSpace()
+    if (index >= script.length) break
+    const char = script[index]!
+    if (char === ";" || char === "\n") {
+      index++
+      continue
+    }
+    if (char === "#") {
+      while (index < script.length && script[index] !== "\n") index++
+      continue
+    }
+    if (skipAddress()) {
+      skipSpace()
+      if (script[index] === ",") {
+        index++
+        skipAddress()
+        skipSpace()
+      }
+    }
+    while (index < script.length && (script[index] === "!" || /\s/.test(script[index]!))) index++
+    if (index >= script.length) break
+    const command = script[index]!
+    index++
+    if (command === "w" || command === "W") {
+      skipSpace()
+      readDestination()
+      continue
+    }
+    if (command === "s" || command === "y") {
+      const delimiter = script[index]
+      if (delimiter === undefined) break
+      index++
+      const part = (): boolean => {
+        while (index < script.length && script[index] !== delimiter) {
+          if (script[index] === "\\") index++
+          else if (script[index] === "\n") return false
+          index++
+        }
+        if (script[index] !== delimiter) return false
+        index++
+        return true
+      }
+      if (!part()) break
+      if (command === "s") {
+        if (!part()) break
+        let writes = false
+        while (index < script.length && /[A-Za-z0-9]/.test(script[index]!)) {
+          const flag = script[index]!
+          if (flag === "w" || flag === "W") {
+            index++
+            skipSpace()
+            readDestination()
+            writes = true
+            break
+          }
+          index++
+        }
+        if (!writes) {
+          while (index < script.length && script[index] !== ";" && script[index] !== "\n") index++
+        }
+      } else if (!part()) {
+        break
+      }
+      continue
+    }
+    if (command === "a" || command === "i" || command === "c") {
+      while (index < script.length && script[index] !== "\n") index++
+      continue
+    }
+    if ("e:brtTqQ".includes(command)) {
+      while (index < script.length && script[index] !== ";" && script[index] !== "\n") index++
+      continue
+    }
+  }
+  return targets
+}
+
+function sedWriteTargets(args: readonly string[]): string[] {
+  const targets: string[] = []
+  for (const script of sedScripts(args)) targets.push(...sedScriptWriteTargets(script))
+  return targets
+}
+
+/**
+ * Files a sed invocation rewrites with `-i`/`--in-place`. Short options may be
+ * grouped (`-Ei`, `-ni`) and an attached suffix (`-i.bak`) belongs to the flag,
+ * not to the script. The first non-option word is the script unless an expression
+ * or script file was given; every remaining word is an input file.
+ */
+function sedInPlaceTargets(args: readonly string[]): string[] {
+  const inputs: string[] = []
+  let inPlace = false
+  let scriptOption = false
+  let scriptSeen = false
+  let endOptions = false
+  const positional = (arg: string) => {
+    if (!scriptOption && !scriptSeen) {
+      scriptSeen = true
+      return
+    }
+    inputs.push(arg)
+  }
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (endOptions) {
+      positional(arg)
+      continue
+    }
+    if (arg === "--") {
+      endOptions = true
+      continue
+    }
+    if (arg.startsWith("--")) {
+      if (arg === "--in-place" || arg.startsWith("--in-place=")) {
+        inPlace = true
+        continue
+      }
+      if (arg === "--expression" || arg === "--file") {
+        scriptOption = true
+        index++
+        continue
+      }
+      if (arg.startsWith("--expression=") || arg.startsWith("--file=")) {
+        scriptOption = true
+        continue
+      }
+      if (arg === "--line-length") index++
+      continue
+    }
+    if (arg.startsWith("-") && arg !== "-") {
+      for (let pos = 1; pos < arg.length; pos++) {
+        const letter = arg[pos]!
+        if (letter === "i") {
+          inPlace = true
+          break
+        }
+        if (letter === "e" || letter === "f" || letter === "l") {
+          const rest = arg.slice(pos + 1)
+          if (letter !== "l") scriptOption = true
+          if (!rest) index++
+          break
+        }
+      }
+      continue
+    }
+    positional(arg)
+  }
+  return inPlace ? inputs : []
+}
+
+/** Every operand of `tee`, skipping its options (`-a`, `--append`, `--`, ...). */
+function teeTargets(args: readonly string[]): string[] {
+  const operands: string[] = []
+  let endOptions = false
+  for (const arg of args) {
+    if (!endOptions) {
+      if (arg === "--") {
+        endOptions = true
+        continue
+      }
+      if (arg.startsWith("-")) continue
+    }
+    operands.push(arg)
+  }
+  return operands
+}
+
 /** Write targets read from the Bash AST: redirects, writer commands and their arguments. */
 function writeTargetsFromCommands(commands: readonly Command[]): string[] {
   const targets: string[] = []
@@ -228,10 +535,14 @@ function writeTargetsFromCommands(commands: readonly Command[]): string[] {
       continue
     }
     if (!WRITER.test(root)) continue
-    // `sed -i` rewrites the file it names; without `-i` it is not a write.
-    if (root === "sed" && !args.some((arg) => /^-i/.test(arg))) continue
+    // A sed `w`/`W` script names its destination; `-i` rewrites its input files.
+    if (root === "sed") {
+      for (const target of sedWriteTargets(args)) addTarget(targets, target)
+      for (const target of sedInPlaceTargets(args)) addTarget(targets, target)
+      continue
+    }
     if (root === "tee") {
-      addTarget(targets, args.find((arg) => !arg.startsWith("-")))
+      for (const target of teeTargets(args)) addTarget(targets, target, true)
       continue
     }
     for (const arg of args) if (!arg.startsWith("-")) addTarget(targets, arg)
@@ -246,6 +557,14 @@ function writeTargetsFromText(command: string): string[] {
   // (`x => y`) is not a redirect, and neither is the `=` before it.
   for (const match of command.matchAll(/(?:^|[^&>=])\d?>>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)) {
     addTarget(targets, match[1] ?? match[2] ?? match[3])
+  }
+  // A sed `w`/`W` script names a file even when the shell tokenizer is not used.
+  for (const statement of blockStatements(command) ?? [command]) {
+    const tokens = words(statement)
+    if (!tokens || tokens.length === 0) continue
+    const root = tokens[0]!.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")
+    if (root !== "sed") continue
+    for (const target of sedWriteTargets(tokens.slice(1))) addTarget(targets, target)
   }
   // A writer is only a writer at the start of a segment, so a quoted message that
   // mentions `rm` or `cp` is not read as a command.
@@ -287,9 +606,13 @@ function writeTargetsFromText(command: string): string[] {
       continue
     }
     if (!WRITER.test(root)) continue
-    if (root === "sed" && !args.some((arg) => /^-i/.test(arg))) continue
+    if (root === "sed") {
+      for (const target of sedWriteTargets(args)) addTarget(targets, target)
+      for (const target of sedInPlaceTargets(args)) addTarget(targets, target)
+      continue
+    }
     if (root === "tee") {
-      addTarget(targets, args.find((arg) => !arg.startsWith("-")))
+      for (const target of teeTargets(args)) addTarget(targets, target, true)
       continue
     }
     for (const arg of args) if (!arg.startsWith("-")) addTarget(targets, arg)
@@ -309,12 +632,17 @@ function writeTargets(source: string): string[] {
   return [...new Set(targets)]
 }
 
+/** Write destinations that may be encoded inside a command's script argument. */
+export function shellWriteTargets(source: string): string[] {
+  return writeTargets(source)
+}
+
 /** `~`, `$HOME`, `$env:USERPROFILE` and `$PWD` name a real location, so a write to them is judged like one. */
 function expandHome(target: string): string {
   const home = os.homedir()
   const expanded = target
-    .replace(/^\$env:(?:HOME|USERPROFILE)(?=[\\/]|$)/i, home)
-    .replace(/^\$(?:HOME|USERPROFILE)(?=[\\/]|$)/i, home)
+    .replace(/^\$env:\{?(?:HOME|USERPROFILE)\}?(?=[\\/]|$)/i, home)
+    .replace(/^\$(?:\{(?:HOME|USERPROFILE)\}|(?:HOME|USERPROFILE))(?=[\\/]|$)/i, home)
     .replace(/^(?:\$env:)?PWD(?=[\\/]|$)/i, ".")
   if (expanded === "~") return home
   return expanded.startsWith("~/") || expanded.startsWith("~\\") ? path.join(home, expanded.slice(2)) : expanded

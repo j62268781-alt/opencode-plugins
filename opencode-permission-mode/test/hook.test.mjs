@@ -262,6 +262,7 @@ test("a credential path is a hard block for every tool", async () => {
     "head .env*",
     "cat .[[:alpha:]]nv",
     "head .[[:alpha:]]nv",
+    "sed 's/a/b/w .env' a.txt",
     "cat $HOME/.aws/credentials",
     "echo x > .env",
   ]) {
@@ -422,6 +423,31 @@ test("a destructive shell command is forbidden or handed to the reviewer", async
   }
 })
 
+test("sed write scripts name their destination, so an outside write asks", async () => {
+  const { hook, calls } = await setup()
+  assert.equal(await reviewed(hook, calls, "shell", ["sed -n 'w /tmp/evil' a.txt"]), "ask")
+  // ~/.zshrc is both outside the workspace and a protected config file; either
+  // boundary decision reaches the user/reviewer, never an automatic allow.
+  const home = await reviewed(hook, calls, "shell", ["sed -n 'w ~/.zshrc' a.txt"])
+  assert.ok(home === "ask" || home === "reviewer", home)
+  // Every in-place spelling and every tee target is checked, not just the first.
+  for (const command of [
+    "sed -Ei 's/a/b/' ../outside/x",
+    "sed --in-place 's/a/b/' ../outside/x",
+    "echo x | tee notes.txt ../outside/x",
+  ]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)
+  }
+  for (const command of [
+    "sed -Ei 's/a/b/' package.json",
+    "sed --in-place 's/a/b/' package.json",
+    "echo x | tee notes.txt package.json",
+    "sed -n 's/a/b/wpackage.json' input.txt",
+  ]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
+  }
+})
+
 test("destructive commands pass when the user already asked for them", async () => {
   const discard = await setup("auto", { messages: [{ type: "user", text: "discard the last commit" }] })
   assert.equal(await reviewed(discard.hook, discard.calls, "shell", ["git reset --hard HEAD~1"]), "allow")
@@ -481,6 +507,7 @@ test("a shell write outside the workspace asks", async () => {
   for (const command of [
     "cp a ../outside/b",
     `echo x > ${OUTSIDE}/x.txt`,
+    "echo x > ${HOME}/x.txt",
     "curl -o ../outside/x https://example.test/x",
   ]) {
     assert.equal(await reviewed(hook, calls, "shell", [command]), "ask", command)

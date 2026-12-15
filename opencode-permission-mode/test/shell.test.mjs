@@ -9,6 +9,7 @@ import {
   isReadOnlyCommand,
   isReadOnlyInlineScript,
   runsUnknownScript,
+  shellWriteTargets,
   writesDeviceNode,
   writesOutsideWorkspace,
   writesProtectedPath,
@@ -54,6 +55,32 @@ test("write targets come from the AST, not quoted text", () => {
   assert.equal(writesProtectedPath("D:/proj", 'git commit -m "cp a package.json"'), undefined)
   assert.equal(writesProtectedPath("D:/proj", "Set-Content -Path package.json -Value hi"), "package.json")
   assert.equal(writesProtectedPath("D:/proj", "Remove-Item -Force package.json"), "package.json")
+})
+
+test("sed in-place aliases, tee targets and sed write-script destinations are all targets", () => {
+  for (const command of [
+    "sed -Ei 's/a/b/' ../outside/x",
+    "sed --in-place 's/a/b/' ../outside/x",
+    "sed --in-place=.bak 's/a/b/' ../outside/x",
+  ]) {
+    assert.equal(writesOutsideWorkspace("D:/proj", command), "../outside/x", command)
+  }
+  for (const command of [
+    "sed -Ei 's/a/b/' package.json",
+    "sed --in-place 's/a/b/' package.json",
+    "echo x | tee notes.txt package.json",
+    "echo x | tee -a notes.txt package.json",
+  ]) {
+    assert.equal(writesProtectedPath("D:/proj", command), "package.json", command)
+  }
+  assert.equal(writesOutsideWorkspace("D:/proj", "echo x | tee notes.txt ../outside/x"), "../outside/x")
+  // `s///wfile` names a file, not part of the replacement text.
+  assert.deepEqual(shellWriteTargets("sed -n 's/a/b/wout.txt' input.txt"), ["out.txt"])
+  assert.equal(writesProtectedPath("D:/proj", "sed -n 's/a/b/wpackage.json' input.txt"), "package.json")
+  assert.equal(writesOutsideWorkspace("D:/proj", "sed -n 's/a/b/w../outside/out.txt' input.txt"), "../outside/out.txt")
+  // `${HOME}` is the same location as `$HOME`.
+  assert.equal(writesOutsideWorkspace("D:/proj", "echo x > ${HOME}/notes.txt"), "${HOME}/notes.txt")
+  assert.equal(writesOutsideWorkspace("D:/proj", 'echo x > "${HOME}/notes.txt"'), "${HOME}/notes.txt")
 })
 
 test("PowerShell script blocks are judged statement by statement", () => {
@@ -319,6 +346,11 @@ test("the flag is named, and a write it names is a target", () => {
   assert.equal(writesOutsideWorkspace("/proj", "tsort a.txt /etc/out.txt"), "/etc/out.txt")
   assert.equal(writesOutsideWorkspace("/proj", "base64 -o /etc/out.b64 a.txt"), "/etc/out.b64")
   assert.equal(writesOutsideWorkspace("/proj", "git log --output=/etc/log.txt -1"), "/etc/log.txt")
+  // A sed `w` script names a write destination even when `-n` suppresses printing.
+  assert.equal(writesOutsideWorkspace("/proj", "sed -n 'w /tmp/evil' a.txt"), "/tmp/evil")
+  assert.equal(writesOutsideWorkspace("/proj", "sed -n 'w ~/.zshrc' a.txt"), "~/.zshrc")
+  assert.equal(writesProtectedPath("/proj", "sed -n 'w ~/.zshrc' a.txt"), "~/.zshrc")
+  assert.equal(isReadOnlyCommand("sed -n 'w /tmp/evil' a.txt"), false)
   assert.equal(writesOutsideWorkspace("/proj", "sort -n a.txt"), undefined)
 })
 

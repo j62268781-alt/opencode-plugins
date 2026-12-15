@@ -31,6 +31,7 @@ import {
   isReadOnlyInlineScript,
   runsUnknownScript,
   selfApprovalTarget,
+  shellWriteTargets,
   writesDeviceNode,
   writesOutsideWorkspace,
   writesProtectedPath,
@@ -163,7 +164,7 @@ export function classify(input: ClassifyInput): Verdict {
     // the line: `cat`, `cp`, `curl -T` and `--token=@file` all name the same
     // secret, and a rule or an approval must not open the path either.
     const sensitive = resources
-      .flatMap((resource) => commandPaths(resource))
+      .flatMap((resource) => [...commandPaths(resource), ...shellWriteTargets(resource)])
       .map((value) => sensitivePath(value, root))
       .find(Boolean)
     if (sensitive) return { effect: "deny", gate: "sensitive-path", reason: sensitive }
