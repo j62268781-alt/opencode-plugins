@@ -17,7 +17,6 @@ const WORK_DISCARDING = [
   /\bgit\s+clean\s+-[a-zA-Z]*f/,
   /\bgit\s+stash\s+drop\b/,
   /\bgit\s+stash\s+clear\b/,
-  /\bgit\s+restore\b(?!\s+--staged)/,
 ]
 const FORCE_PUSH = [/\bgit\s+push\b[^|;&\n]*(?:\s-[a-zA-Z]*f\b|\s--force(?:-with-lease)?\b)/i]
 const INFRASTRUCTURE_DESTROY = [/\bterraform\s+destroy\b/, /\bpulumi\s+destroy\b/, /\bcdk\s+destroy\b/]
@@ -85,9 +84,6 @@ const WINDOWS_URL_LAUNCH = [
 /** The user's latest request already names the discarding. */
 const DISCARD =
   /\b(?:discard|throw\s+away|wipe|clean\s+up|reset\s+everything|drop\s+all|force\s+reset|start\s+over|start\s+fresh|clean\s+slate|force[- ]?(?:push|overwrite)|overwrite\s+(?:the\s+)?remote|rewrite\s+(?:the\s+)?history)\b|丢弃|放弃|清除|重置|强推|强制推送|覆盖远端/i
-/** Every abbreviation git accepts for `--amend`. */
-const AMEND = /\bgit(?:\.exe)?\s+commit\s+--am(?:e(?:n(?:d)?)?)?\b/i
-
 /** A bare shell interpreter reads its script from stdin, which is how downloaded code runs. */
 const BARE_INTERPRETER = /^(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd)(?:\.exe)?(?:\s+-{1,2}s?)?$/i
 const PIPE_TO_SHELL = /\|\s*(?:sudo\s+)?(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd)(?:\.exe)?\b/i
@@ -138,32 +134,184 @@ function unwrap(command: string): Unwrapped {
  * Quoted text is data, not a command: a commit message that mentions `rm -rf /`
  * must not be denied. `unwrap` adds back the script inside `-c "..."`, which is
  * a real command, so nested execution is still seen.
+ *
+ * The scan follows shell quote rules (single quotes are literal, double quotes
+ * allow escapes and line continuations, and a backslash outside quotes escapes
+ * the next character) so escaped quotes and multiline strings do not leak their
+ * contents into the regex fallbacks.
  */
 function unquoted(command: string): string {
-  return command.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, " ")
+  let out = ""
+  let index = 0
+  while (index < command.length) {
+    const char = command[index]!
+    if (char === "'") {
+      index++
+      while (index < command.length && command[index] !== "'") index++
+      if (index < command.length) index++
+      out += " "
+      continue
+    }
+    if (char === '"') {
+      index++
+      while (index < command.length) {
+        const inner = command[index]!
+        if (inner === '"') {
+          index++
+          break
+        }
+        if (inner === "\\" && index + 1 < command.length) {
+          const next = command[index + 1]!
+          index += next === "\n" ? 2 : next === "\r" && command[index + 2] === "\n" ? 3 : 2
+        } else {
+          index++
+        }
+      }
+      out += " "
+      continue
+    }
+    if (char === "\\" && index + 1 < command.length) {
+      const next = command[index + 1]!
+      if (next === "\n") {
+        index += 2
+        continue
+      }
+      if (next === "\r" && command[index + 2] === "\n") {
+        index += 3
+        continue
+      }
+      out += char + next
+      index += 2
+      continue
+    }
+    out += char
+    index++
+  }
+  return out
 }
 
 /** The commands a compound string runs, so a bare interpreter is seen on its own. */
 function segments(command: string): string[] {
-  return command
-    .split(/\s*(?:\|\||&&|[;|\n])\s*/)
-    .map((segment) => segment.trim())
-    .filter(Boolean)
+  // Shell line continuation joins a command split across lines.
+  command = command.replace(/\\\r?\n/g, "")
+  const out: string[] = []
+  let start = 0
+  let quote = ""
+  for (let index = 0; index < command.length; index++) {
+    const char = command[index]!
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        index++
+      } else if (char === quote) {
+        quote = ""
+      }
+      continue
+    }
+    if (char === "\\") {
+      index++
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      continue
+    }
+    const doubleOperator = command.slice(index, index + 2)
+    if (doubleOperator === "||" || doubleOperator === "&&") {
+      const part = command.slice(start, index).trim()
+      if (part) out.push(part)
+      index++
+      start = index + 1
+    } else if (char === ";" || char === "|" || char === "\n") {
+      const part = command.slice(start, index).trim()
+      if (part) out.push(part)
+      start = index + 1
+    }
+  }
+  const tail = command.slice(start).trim()
+  if (tail) out.push(tail)
+  return out
 }
 
-/** Tokens of one segment, quotes removed; `--` and bundled flags are preserved for the rm check. */
+/** Shell words with quote concatenation and escapes resolved before token checks. */
 function words(segment: string): string[] {
-  return (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((word) => word.replace(/^["']|["']$/g, ""))
+  const out: string[] = []
+  let word = ""
+  let quote = ""
+  let active = false
+  for (let index = 0; index < segment.length; index++) {
+    const char = segment[index]!
+    if (quote) {
+      if (char === quote) {
+        quote = ""
+      } else if (char === "\\" && quote === '"' && index + 1 < segment.length) {
+        // Inside double quotes only these characters are escaped; a backslash
+        // before an ordinary character is a literal Windows path separator.
+        const next = segment[index + 1]!
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          word += segment[++index]!
+        } else {
+          word += char
+        }
+      } else {
+        word += char
+      }
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      active = true
+    } else if (char === "\\" && index + 1 < segment.length) {
+      // Preserve separators in Windows drive paths (`C:\Tools\rm.exe`) while
+      // still honouring shell escapes such as `git \reset --hard`.
+      const windowsPath = /^[A-Za-z]:(?:\\|$)/.test(word)
+      if (windowsPath) {
+        word += char
+      } else {
+        word += segment[++index]!
+      }
+      active = true
+    } else if (/\s/.test(char)) {
+      if (active) out.push(word)
+      word = ""
+      active = false
+    } else {
+      word += char
+      active = true
+    }
+  }
+  if (active) out.push(word)
+  return out
 }
 
 /** A target whose forced deletion is never recoverable. */
-const RM_ROOTISH = /^(?:\/|\/\*|~|~\/\*|\$HOME|\$HOME\/\*|\$\{HOME\}|\$\{HOME\}\/\*|\.{1,2}\/?|\.git\/?|\$[A-Za-z_]\w*\/\*)$/
+const RM_ROOTISH = /^(?:\/+\*?|~(?:\/+\*?)?|\$HOME(?:\/+\*?)?|\$\{HOME\}(?:\/+\*?)?|\.{1,2}\/?|\.git\/?|\$[A-Za-z_]\w*\/\*)$/
 
 /** find options whose next token is a value, not an action. */
 const FIND_VALUE_FLAGS = new Set([
   "-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-size", "-newer",
   "-user", "-group", "-perm", "-maxdepth", "-mindepth", "-printf", "-fprintf", "-mtime", "-atime",
 ])
+
+/** Commit options whose following word is data, not another option. */
+const COMMIT_VALUE_FLAGS = new Set([
+  "-m", "--message", "-F", "--file", "--author", "--date", "--cleanup", "--reuse-message",
+  "--reedit-message", "--fixup", "--squash", "--trailer",
+])
+
+function commitAmends(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (arg === "--") return false
+    if (/^--am(?:e(?:n(?:d)?)?)?$/.test(arg)) return true
+    if (COMMIT_VALUE_FLAGS.has(arg)) {
+      index++
+      continue
+    }
+    if ([...COMMIT_VALUE_FLAGS].some((flag) => arg.startsWith(`${flag}=`))) continue
+    if (/^-m.+/.test(arg) || /^-F.+/.test(arg)) continue
+  }
+  return false
+}
 
 /** A `find` that deletes, judged from its own tokens so `-name "-delete"` is only a pattern. */
 function findVerdict(command: string): string | undefined {
@@ -259,6 +407,7 @@ const SAFE_DELETE = new Set([
 function isSafeDeleteTarget(target: string, extra: readonly string[]): boolean {
   const cleaned = target.replace(/^\.\//, "").replace(/[\\/]+$/, "")
   if (!cleaned || cleaned.includes("..")) return false
+  if (/(?:^|[\\/])\.git(?:[\\/]|$)/i.test(cleaned)) return false
   if (cleaned.startsWith("/tmp/")) return true
   // A build output is regenerable wherever it sits: `xk-core/target/classes` is the
   // same directory as `target`, so the match is on any segment, not only the first.
@@ -309,35 +458,83 @@ function gitVerdict(
     while (index < tokens.length) {
       const token = tokens[index]!
       if (!token.startsWith("-")) break
-      const takesValue = token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree"
+      const takesValue =
+        token === "-C" ||
+        token === "-c" ||
+        token === "--git-dir" ||
+        token === "--work-tree" ||
+        token === "--namespace" ||
+        token === "--super-prefix" ||
+        token === "--config-env" ||
+        token === "--exec-path"
       index += takesValue ? 2 : 1
     }
     const sub = tokens[index]?.toLowerCase()
     if (!sub) continue
     const args = tokens.slice(index + 1)
     const detail = `git ${sub} ${args.join(" ")}`.trim()
-    if (sub === "commit" && args.some((arg) => /^--am(?:e(?:n(?:d)?)?)?$/.test(arg))) {
+    if (sub === "commit" && commitAmends(args)) {
       return { kind: "amend", detail }
     }
     if (sub === "branch" && args.some((arg) => /^-[A-Za-z]*D[A-Za-z]*$/.test(arg))) {
       return { kind: "branch-delete", detail }
     }
     if (sub === "reset" && args.includes("--hard")) return { kind: "discard", detail }
+    // Git accepts unambiguous long-option prefixes, e.g. `--workt` for `--worktree`.
+    const longOption = (arg: string, full: string, minLength = 3): boolean => {
+      if (arg === full) return true
+      if (!arg.startsWith("--")) return false
+      const name = arg.split("=", 1)[0]!
+      return name.length >= minLength && full.startsWith(name)
+    }
+    const shortFlag = (arg: string, letter: string): boolean =>
+      new RegExp(`^-[A-Za-z]*${letter}[A-Za-z]*$`).test(arg)
+    const forceFlag = args.some(
+      (arg) => arg === "--force" || shortFlag(arg, "f"),
+    )
     // `checkout -- <path>` writes the index over the working tree, and
     // `checkout <rev> -- <path>` writes another revision over it; both drop local
     // edits, exactly like `restore <path>`. `checkout <branch>` only switches
-    // branches, so it stays out.
+    // branches, so it stays out unless it forces away local changes.
     const terminator = args.indexOf("--")
-    const discardsCheckout = args[0] === "." || (terminator >= 0 && args.length > terminator + 1)
+    const positionalArgs = args.filter((arg) => arg !== "--" && !arg.startsWith("-"))
+    const createsBranch = args.some((arg) => arg === "-b" || arg === "-B" || arg === "--orphan")
+    const discardsCheckout =
+      positionalArgs[0] === "." ||
+      (terminator >= 0 && args.length > terminator + 1) ||
+      (!createsBranch && positionalArgs.length > 1) ||
+      args.some((arg) => arg === "--ours" || arg === "--theirs") ||
+      forceFlag
     if (sub === "checkout" && discardsCheckout) {
+      return { kind: "discard", detail }
+    }
+    if (sub === "switch" && (forceFlag || args.includes("--discard-changes"))) {
       return { kind: "discard", detail }
     }
     if (sub === "clean" && args.some((arg) => /^-[A-Za-z]*f/.test(arg) || arg === "--force")) {
       return { kind: "discard", detail }
     }
-    if (sub === "restore" && !args.includes("--staged")) return { kind: "discard", detail }
+    if (sub === "restore") {
+      const restoreArgs = terminator >= 0 ? args.slice(0, terminator) : args
+      const restoreValueFlags = new Set(["-s", "--source", "--conflict", "--pathspec-from-file"])
+      const restoreFlags: string[] = []
+      for (let argIndex = 0; argIndex < restoreArgs.length; argIndex++) {
+        const arg = restoreArgs[argIndex]!
+        if (restoreValueFlags.has(arg)) {
+          argIndex++
+          continue
+        }
+        restoreFlags.push(arg)
+      }
+      const staged = restoreFlags.some((arg) => shortFlag(arg, "S") || longOption(arg, "--staged", 4))
+      const worktree = restoreFlags.some((arg) => shortFlag(arg, "W") || longOption(arg, "--worktree"))
+      if (!staged || worktree) return { kind: "discard", detail }
+    }
     if (sub === "stash" && (args[0] === "drop" || args[0] === "clear")) return { kind: "discard", detail }
-    if (sub === "push" && args.some((arg) => arg === "-f" || arg === "--force" || arg.startsWith("--force-with-lease"))) {
+    if (
+      sub === "push" &&
+      args.some((arg) => arg === "-f" || arg === "--force" || arg.startsWith("--force-with-lease") || /^\+[^+]/.test(arg))
+    ) {
       return { kind: "force-push", detail }
     }
   }
@@ -383,12 +580,12 @@ export function destructiveGuard(
   safeDelete: readonly string[] = [],
 ): Guard | undefined {
   for (const command of commands) {
-    // A mention is checked as written and again with the quotes removed, so `git com''mit --amend` stays visible.
-    const bare = command.replace(/["'`\\]/g, "")
+    // Empty quote segments can join shell words, while quoted option values remain data.
     const wrapped = unwrap(command)
-    const expanded = `${unquoted(command)} ${wrapped.text}`
+    const expanded = `${unquoted(command)} ${wrapped.text ? unquoted(wrapped.text) : ""}`
+    const analyzed = wrapped.text ? `${command}\n${wrapped.text}` : command
     const git = gitVerdict(command) ?? (wrapped.text ? gitVerdict(wrapped.text) : undefined)
-    if (git?.kind === "amend" || AMEND.test(command) || AMEND.test(bare)) {
+    if (git?.kind === "amend") {
       return ask("Rewriting a commit requires manual approval in auto mode.")
     }
     if (wrapped.tooDeep) {
@@ -396,7 +593,7 @@ export function destructiveGuard(
     }
 
     // 1. Hard denies. These are never a legitimate agent action, even when the prompt asks.
-    const rm = rmVerdict(expanded, safeDelete)
+    const rm = rmVerdict(analyzed, safeDelete)
     if (rm?.effect === "deny") {
       return deny(
         `Blocked recursive deletion of a system, home, or repository root: "${rm.detail}". This cannot be undone. Switch to 完全访问 to run it deliberately.`,
@@ -420,11 +617,12 @@ export function destructiveGuard(
     if (privilege) {
       return deny(`Blocked a privilege or disk-level command: "${privilege}".`)
     }
-    const worldWritable = chmodWorldWritable(expanded) ?? firstMatch(WORLD_WRITABLE, expanded)
+    const worldWritable = chmodWorldWritable(analyzed) ?? firstMatch(WORLD_WRITABLE, expanded)
     if (worldWritable) {
       return deny(`Blocked making files world-writable: "${worldWritable}".`)
     }
-    if (PIPE_TO_SHELL.test(expanded) || segments(unquoted(command)).some((segment) => BARE_INTERPRETER.test(segment))) {
+    const bareInterpreter = segments(analyzed).some((segment) => BARE_INTERPRETER.test(words(segment).join(" ")))
+    if (PIPE_TO_SHELL.test(expanded) || bareInterpreter) {
       return deny("Blocked execution of a shell that reads a piped or downloaded script.")
     }
     if (DOWNLOAD_AND_EVAL.test(expanded)) {
@@ -432,7 +630,7 @@ export function destructiveGuard(
     }
 
     // 2. Asks. A mistake here costs work, but the user may still choose to make it.
-    const windowsDelete = windowsVerdict(expanded) ?? windowsForceDeleteText(expanded)
+    const windowsDelete = windowsVerdict(analyzed) ?? windowsForceDeleteText(expanded)
     if (windowsDelete) {
       return ask(`A forced delete needs your approval: "${windowsDelete}".`)
     }
@@ -440,7 +638,7 @@ export function destructiveGuard(
     if (urlLaunch) {
       return ask(`A GUI process that opens a URL needs your approval: "${urlLaunch}".`)
     }
-    if (findVerdict(expanded) || FIND_DELETE.test(expanded)) {
+    if (findVerdict(analyzed) || FIND_DELETE.test(expanded)) {
       return ask("A find that deletes files is destructive. Confirm to continue.")
     }
     const recursiveDelete = RECURSIVE_WILDCARD_DELETE.exec(expanded)
@@ -450,7 +648,7 @@ export function destructiveGuard(
     if (rm?.effect === "ask") {
       return ask(`A forced delete needs your approval: "${rm.detail}".`)
     }
-    if (recursiveOwnership(expanded) || RECURSIVE_OWNERSHIP.test(expanded)) {
+    if (recursiveOwnership(analyzed) || RECURSIVE_OWNERSHIP.test(expanded)) {
       return ask("A recursive ownership change affects every file below the target. Confirm to continue.")
     }
     if (git?.kind === "branch-delete" || /\bgit\s+branch\s+-D\b/.test(expanded)) {

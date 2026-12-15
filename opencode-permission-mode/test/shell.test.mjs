@@ -509,11 +509,21 @@ test("a checkout or restore that names a revision and paths discards work", () =
   for (const command of [
     "git checkout f6aac06 -- src/a.ts",
     "git checkout HEAD~1 -- src",
+    "git checkout HEAD~1 src/a.ts",
+    "git checkout -q HEAD~1 src/a.ts",
     "git checkout -- .",
+    "git checkout -q .",
     "git checkout -- src/a.ts",
     "git -C .. checkout -- .",
     "git -C .. checkout -- src/a.ts",
+    "git checkout --ours src/a.ts",
+    "git checkout --theirs src/a.ts",
+    "git checkout -f branch",
+    "git switch -f branch",
     "git restore --source HEAD -- src/a.ts",
+    "git restore --staged --worktree src/a.ts",
+    "git restore --staged -W src/a.ts",
+    "git restore -SW src/a.ts",
   ]) {
     assert.equal(effect(command), "deny", command)
   }
@@ -522,9 +532,44 @@ test("a checkout or restore that names a revision and paths discards work", () =
   for (const command of ["git checkout main", "git checkout -b feature", "git checkout -", "git checkout f6aac06"]) {
     assert.equal(effect(command), undefined, command)
   }
+  // Staged-only restore forms only move the index; they do not touch the working tree.
+  for (const command of [
+    "git restore --staged src/a.ts",
+    "git restore -S src/a.ts",
+    "git restore --stage src/a.ts",
+    "git restore --source HEAD --staged src/a.ts",
+    "git restore --staged --source HEAD src/a.ts",
+  ]) {
+    assert.equal(effect(command), undefined, command)
+  }
   // The prompt can still authorize the discard.
   assert.equal(effect("git checkout f6aac06 -- src/a.ts", "discard my local changes"), undefined)
   assert.equal(effect("git checkout -- src/a.ts", "放弃这些改动"), undefined)
+  assert.equal(effect("git checkout -q .", "discard my local changes"), undefined)
+  assert.equal(effect("git checkout HEAD~1 src/a.ts", "discard my local changes"), undefined)
+  assert.equal(effect("git checkout -q HEAD~1 src/a.ts", "discard my local changes"), undefined)
+  assert.equal(effect("git restore --staged --worktree src/a.ts", "discard my local changes"), undefined)
+  assert.equal(effect("git restore --staged -W src/a.ts", "discard my local changes"), undefined)
+  assert.equal(effect("git restore -SW src/a.ts", "discard my local changes"), undefined)
+  assert.equal(effect("git checkout --ours src/a.ts", "discard my local changes"), undefined)
+  assert.equal(effect("git checkout -f branch", "discard my local changes"), undefined)
+  assert.equal(effect("git switch -f branch", "discard my local changes"), undefined)
+})
+
+test("a + refspec force push is parsed like --force, while quoted text is data", () => {
+  const effect = (command, userPrompt = "") => {
+    const guard = destructiveGuard([command], userPrompt)
+    return guard?.decision === "forbid" ? "deny" : guard?.decision === "prompt" ? "ask" : undefined
+  }
+  // `git push origin +main` forces a non-fast-forward update of main.
+  assert.equal(effect("git push origin +main"), "deny")
+  assert.equal(effect("git push origin +main", "force push the feature branch"), undefined)
+  // A quoted commit message that mentions a destructive command is not one.
+  assert.equal(effect("git commit -m 'git reset --hard'"), undefined)
+  // A multiline quoted commit message is still data.
+  assert.equal(effect("git commit -m \"fix\n\nrm -rf / handling\""), undefined)
+  // Deleting inside `.git` is not a routine build-artifact delete.
+  assert.equal(effect("rm -rf .git/tmp"), "ask")
 })
 
 test("brace expansion cannot hide a credential path", () => {
