@@ -348,6 +348,10 @@ test("plain shell commands are allowed without a model", async () => {
     // A name-based pattern only counts outside the workspace: a fixture stays readable.
     "cat server.pem",
     "cat credentials",
+    "awk -F : '{print $1}' a.txt",
+    "awk 'BEGIN{if (a || b) print 1}' a.txt",
+    "awk '/a|b/ {print}' a.txt",
+    "sed -n 'r env.txt' a.txt",
     "ls 2>err.txt",
     "npm ls",
     "npm --version",
@@ -366,6 +370,19 @@ test("running a script is the only shell case that reaches the reviewer", async 
     // `npx eslint` and `npx vitest` are routine checks now; a formatter that rewrites
     // the workspace still reaches the reviewer.
     "npx prettier --write .",
+    // `-p`/`--package` installs or executes an arbitrary package, so it cannot
+    // inherit the routine check of the tool that follows it.
+    "npx -p evil-pkg tsc",
+    "npx --package evil-pkg eslint .",
+    // A separate-value awk option is not the program; the real program can still
+    // run shell commands or write files.
+    "awk -F : 'BEGIN{system(\"id\")}' a.txt",
+    // `e` in a sed script runs a shell command, including the `s///e` flag.
+    "sed -n '1e whoami' a.ts",
+    "sed 's/x/y/e' a.ts",
+    // An awk program can write through a parenthesised target or a pipe variable.
+    "awk 'BEGIN{print \"pwn\" > (\"/tmp/x\")}' a.txt",
+    "awk 'BEGIN{cmd=\"cat\"; print 1 | cmd}' a.txt",
     "cargo clippy",
     "node app.js",
     "node -e 1",
@@ -500,6 +517,18 @@ test("quoted text is data, not a command", async () => {
   assert.equal(await reviewed(hook, calls, "shell", ['git commit -m "fix rm -rf / handling"']), "allow")
   // The script inside `-c "..."` is a real command and is still checked.
   assert.equal(await reviewed(hook, calls, "shell", ['bash -c "rm -rf /"']), "deny")
+})
+
+test("awk comments, regexes, quoted pipes and numeric redirects reach the reviewer", async () => {
+  const { hook, calls } = await setup()
+  for (const command of [
+    "awk 'BEGIN {\n# \"\nprint 1 | \"cat\"\n}' a.txt",
+    "awk '$0 ~ /\"/ { print 1 | \"cat\" }' a.txt",
+    "awk 'BEGIN { print \"a|b\"; print 1 | \"cat\" }' a.txt",
+    "awk 'BEGIN{print 1 > 2}' a.txt",
+  ]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
+  }
 })
 
 test("a shell write outside the workspace asks", async () => {
@@ -1676,6 +1705,22 @@ test("routine test commands skip the reviewer, arbitrary scripts do not", async 
     assert.equal(await reviewed(hook, calls, "shell", [command]), "allow", command)
   }
   for (const command of ["npm run deploy", "bun run start", "make release"]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
+  }
+})
+
+test("a routine tool name must match the whole command, not a prefix", async () => {
+  const { hook, calls } = await setup("auto")
+  for (const command of ["npx tsc", "npx eslint .", "python -m pytest"]) {
+    assert.equal(await reviewed(hook, calls, "shell", [command]), "allow", command)
+  }
+  for (const command of [
+    "npx tscfoo",
+    "npx eslint_malicious",
+    "python -m pytest_evil",
+    "yarn test:publish",
+    "pnpm test:deploy",
+  ]) {
     assert.equal(await reviewed(hook, calls, "shell", [command]), "reviewer", command)
   }
 })

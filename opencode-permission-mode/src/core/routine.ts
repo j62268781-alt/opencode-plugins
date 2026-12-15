@@ -89,8 +89,14 @@ function matches(words: readonly string[], pattern: string): boolean {
     const word = words[index]
     if (part.endsWith("*")) {
       const prefix = part.slice(0, -1)
-      if (word === undefined) return prefix === ""
-      if (!word.toLowerCase().startsWith(prefix.toLowerCase())) return false
+      if (prefix === "") return true
+      if (word === undefined) return false
+      const lower = word.toLowerCase()
+      const wanted = prefix.toLowerCase()
+      if (!lower.startsWith(wanted)) return false
+      // A wildcard ends at a word boundary: `tsc*` covers `tsc --noEmit`, not
+      // another executable such as `tscfoo` or `pytest_evil`.
+      if (lower.length > wanted.length && /[A-Za-z0-9_.-]/.test(lower[wanted.length]!)) return false
       // A trailing `*` lets the line carry more arguments.
       return true
     }
@@ -176,9 +182,10 @@ export function isRoutineCommand(command: string): boolean {
         index++
         continue
       }
-      if (word === "-p" || word === "--package") {
-        index += 2
-        continue
+      // `-p`/`--package` runs an arbitrary package, so it cannot inherit the
+      // routine pattern of the tool that follows it.
+      if (word === "-p" || word === "--package" || word.startsWith("--package=") || /^-p./.test(word)) {
+        return false
       }
       break
     }
@@ -186,10 +193,11 @@ export function isRoutineCommand(command: string): boolean {
   }
 
   // A fetch, install or publish is never routine, however the table reads.
-  if ((tool === "npm" || tool === "pnpm" || tool === "yarn" || tool === "bun") && rest[0] && MANAGER_RISK.test(rest[0])) {
-    return false
+  if (tool === "npm" || tool === "pnpm" || tool === "yarn" || tool === "bun") {
+    if (rest[0] && MANAGER_RISK.test(rest[0])) return false
+    if (isPublishing(rest[0] ?? "")) return false
+    if ((rest[0] === "run" || rest[0] === "run-script") && isPublishing(rest[1] ?? "")) return false
   }
-  if ((rest[0] === "run" || rest[0] === "run-script") && isPublishing(rest[1] ?? "")) return false
   if (tool === "cargo" && rest[0] === "publish") return false
   if ((tool === "dart" || tool === "flutter") && rest[0] === "pub") return false
 

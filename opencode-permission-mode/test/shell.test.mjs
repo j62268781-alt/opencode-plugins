@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { destructiveGuard } from "../dist-test/core/destructive.js"
 import { classify } from "../dist-test/core/classify.js"
+import { isRoutineCommand } from "../dist-test/core/routine.js"
 import {
   commandSegments,
   deviceWrite,
@@ -169,6 +170,7 @@ test("a printing sed and a wait are read-only, an editing one is not", () => {
   assert.equal(isReadOnlyCommand('sed -n --in-place "1p" f'), false)
   assert.equal(isReadOnlyCommand('sed -e "s/a/b/" f'), false)
   assert.equal(isReadOnlyCommand('sed -n "1e whoami" f'), false)
+  assert.equal(isReadOnlyCommand("sed 's/x/y/e' f"), false)
   assert.equal(isReadOnlyCommand('sed "w /tmp/x" f'), false)
   assert.equal(isReadOnlyCommand("sed -f script.sed f"), false)
   // A script cannot read a credential the way `cat` cannot.
@@ -295,6 +297,12 @@ test("a flag that writes or runs a program is its own decision", () => {
     "tar --use-compress-program=gzip -cf a.tar dir",
     "awk 'BEGIN{system(\"id\")}'",
     "gawk 'BEGIN{print \"x\" > \"/etc/x\"}'",
+    "awk 'BEGIN{print \"pwn\" > (\"/tmp/x\")}' a.txt",
+    "awk 'BEGIN{cmd=\"cat\"; print 1 | cmd}' a.txt",
+    "awk 'BEGIN {\n# \"\nprint 1 | \"cat\"\n}' a.txt",
+    "awk '$0 ~ /\"/ { print 1 | \"cat\" }' a.txt",
+    "awk 'BEGIN { print \"a|b\"; print 1 | \"cat\" }' a.txt",
+    "awk 'BEGIN{print 1 > 2}' a.txt",
     "awk -f prog.awk a.txt",
   ]) {
     assert.ok(executionFlag(command), command)
@@ -332,7 +340,13 @@ test("the flag is named, and a write it names is a target", () => {
   assert.equal(executionFlag("find . -delete"), "-delete")
   assert.equal(executionFlag("sort --compress-program=gzip a.txt"), "--compress-program=gzip")
   assert.equal(executionFlag("awk 'BEGIN{system(\"id\")}'"), 'BEGIN{system("id")}')
+  // A parenthesised redirect target and a variable pipe are still side effects.
+  assert.ok(executionFlag("awk 'BEGIN{print \"pwn\" > (\"/tmp/x\")}' a.txt"))
+  assert.ok(executionFlag("awk 'BEGIN{cmd=\"cat\"; print 1 | cmd}' a.txt"))
   assert.equal(executionFlag("awk -f prog.awk a.txt"), "-f")
+  // Options take their value, so `-F :` does not hide the actual awk program.
+  assert.ok(executionFlag("awk -F : 'BEGIN{system(\"id\")}' a.txt"))
+  assert.equal(executionFlag("awk -F : '{print $1}' a.txt"), undefined)
   // A read that mentions the flag's letter is not the flag.
   assert.equal(executionFlag("git diff -p"), undefined)
   assert.equal(executionFlag("date +%s"), undefined)
@@ -532,5 +546,20 @@ test("a POSIX character class in a credential glob is still sensitive", () => {
     const result = verdict(command)
     assert.equal(result.effect, "deny", command)
     assert.equal(result.gate, "sensitive-path", command)
+  }
+})
+
+test("routine tool and script names match at their boundaries", () => {
+  for (const command of ["npx tsc", "npx eslint .", "python -m pytest"]) {
+    assert.equal(isRoutineCommand(command), true, command)
+  }
+  for (const command of [
+    "npx tscfoo",
+    "npx eslint_malicious",
+    "python -m pytest_evil",
+    "yarn test:publish",
+    "pnpm test:deploy",
+  ]) {
+    assert.equal(isRoutineCommand(command), false, command)
   }
 })
