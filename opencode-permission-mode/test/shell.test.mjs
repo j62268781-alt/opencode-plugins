@@ -480,3 +480,25 @@ test("a checkout or restore that names a revision and paths discards work", () =
   assert.equal(effect("git checkout f6aac06 -- src/a.ts", "discard my local changes"), undefined)
   assert.equal(effect("git checkout -- src/a.ts", "放弃这些改动"), undefined)
 })
+
+test("brace expansion cannot hide a credential path", () => {
+  const settings = { safeDelete: [], scratch: [], prefixRules: [], readOnlyInlineScripts: false }
+  const approved = { prefixes: [], exact: new Set() }
+  const verdict = (command) => classify({ action: "bash", resources: [command], root: "/proj", settings, approved })
+  for (const command of ["cat .env{,.local}", "cat .{.env,.env.local}", "head .env{,.local}"]) {
+    const result = verdict(command)
+    assert.equal(result.effect, "deny", command)
+    assert.equal(result.gate, "sensitive-path", command)
+  }
+})
+
+test("a POSIX character class in a credential glob is still sensitive", () => {
+  const settings = { safeDelete: [], scratch: [], prefixRules: [], readOnlyInlineScripts: false }
+  const approved = { prefixes: [], exact: new Set() }
+  const verdict = (command) => classify({ action: "bash", resources: [command], root: "/proj", settings, approved })
+  for (const command of ["cat .[[:alpha:]]nv", "head .[[:alpha:]]nv"]) {
+    const result = verdict(command)
+    assert.equal(result.effect, "deny", command)
+    assert.equal(result.gate, "sensitive-path", command)
+  }
+})

@@ -148,10 +148,441 @@ export function isProtectedWrite(target: string): boolean {
   })
 }
 
+const ENV_NAME = /^\.env(\..+)?$/
+const GLOB_META = /[*?[]/
+
+/** Enough of a filename glob to tell whether it can name an env file. */
+type EnvGlobPart =
+  | { kind: "literal"; char: string }
+  | { kind: "any" }
+  | { kind: "star" }
+  | { kind: "class"; body: string }
+
+const POSIX_CLASSES: Record<string, (code: number) => boolean> = {
+  alnum: (code) => (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122),
+  alpha: (code) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122),
+  blank: (code) => code === 32 || code === 9,
+  cntrl: (code) => code <= 31 || code === 127,
+  digit: (code) => code >= 48 && code <= 57,
+  graph: (code) => code >= 33 && code <= 126,
+  lower: (code) => code >= 97 && code <= 122,
+  print: (code) => code >= 32 && code <= 126,
+  punct: (code) => (code >= 33 && code <= 47) || (code >= 58 && code <= 64) || (code >= 91 && code <= 96) || (code >= 123 && code <= 126),
+  space: (code) => code === 32 || (code >= 9 && code <= 13),
+  upper: (code) => code >= 65 && code <= 90,
+  word: (code) => (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || code >= 97 && code <= 122 || code === 95,
+  xdigit: (code) => (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102),
+}
+
+/** Closing `]` of a bracket expression, skipping POSIX classes and collating/equivalence elements. */
+function classEnd(pattern: string, open: number): number {
+  let index = open + 1
+  if (pattern[index] === "!" || pattern[index] === "^") index++
+  if (pattern[index] === "]") index++
+  while (index < pattern.length) {
+    if (pattern[index] === "[") {
+      const marker = pattern[index + 1]
+      if (marker === ":" || marker === "." || marker === "=") {
+        const close = pattern.indexOf(`${marker}]`, index + 2)
+        if (close >= 0) {
+          index = close + 2
+          continue
+        }
+      }
+    }
+    if (pattern[index] === "]") return index
+    index++
+  }
+  return -1
+}
+
+function classMatches(body: string, char: string): boolean {
+  let pattern = body
+  let negated = false
+  if (pattern.startsWith("!") || pattern.startsWith("^")) {
+    negated = true
+    pattern = pattern.slice(1)
+  }
+  let hit = false
+  const code = char.codePointAt(0) ?? -1
+  for (let index = 0; index < pattern.length; index++) {
+    if (pattern[index] === "[" && (pattern[index + 1] === ":" || pattern[index + 1] === "." || pattern[index + 1] === "=")) {
+      const marker = pattern[index + 1]!
+      const close = pattern.indexOf(`${marker}]`, index + 2)
+      if (close >= 0) {
+        const name = pattern.slice(index + 2, close)
+        if (marker === ":" ? POSIX_CLASSES[name]?.(code) === true : name === char) hit = true
+        index = close + 1
+        continue
+      }
+    }
+    if (index + 2 < pattern.length && pattern[index + 1] === "-") {
+      if (char >= pattern[index]! && char <= pattern[index + 2]!) hit = true
+      index += 2
+      continue
+    }
+    if (pattern[index] === char) hit = true
+  }
+  return negated ? !hit : hit
+}
+
+function envGlobParts(pattern: string): EnvGlobPart[] {
+  const parts: EnvGlobPart[] = []
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index]!
+    if (char === "*") {
+      parts.push({ kind: "star" })
+      continue
+    }
+    if (char === "?") {
+      parts.push({ kind: "any" })
+      continue
+    }
+    if (char === "[") {
+      const end = classEnd(pattern, index)
+      if (end > index + 1) {
+        parts.push({ kind: "class", body: pattern.slice(index + 1, end) })
+        index = end
+        continue
+      }
+    }
+    parts.push({ kind: "literal", char })
+  }
+  return parts
+}
+
+/** DFA for `^\.env(\..+)?$`: state 4 is `.env`, state 6 has a suffix. */
+function envStep(state: number, char: string): number {
+  if (char === "/") return -1
+  switch (state) {
+    case 0:
+      return char === "." ? 1 : -1
+    case 1:
+      return char === "e" ? 2 : -1
+    case 2:
+      return char === "n" ? 3 : -1
+    case 3:
+      return char === "v" ? 4 : -1
+    case 4:
+      return char === "." ? 5 : -1
+    case 5:
+    case 6:
+      return 6
+    default:
+      return -1
+  }
+}
+
+const ENV_ALPHABET = [".", "e", "n", "v", "a", "0", "_"] as const
+
+function envNextStates(state: number, part: EnvGlobPart): number[] {
+  const chars =
+    part.kind === "literal"
+      ? [part.char]
+      : part.kind === "class"
+        ? ENV_ALPHABET.filter((char) => classMatches(part.body, char))
+        : ENV_ALPHABET
+  const out = new Set<number>()
+  for (const char of chars) {
+    const next = envStep(state, char)
+    if (next >= 0) out.add(next)
+  }
+  // A class such as `[^a-z]` can still supply the character after `.env.`.
+  if (part.kind === "class" && out.size === 0 && (state === 5 || state === 6)) out.add(6)
+  return [...out]
+}
+
+function startsWithExplicitDot(pattern: string): boolean {
+  if (pattern.startsWith(".")) return true
+  if (!pattern.startsWith("[")) return false
+  const end = classEnd(pattern, 0)
+  return end > 1 && classMatches(pattern.slice(1, end), ".")
+}
+
+/** True when a wildcard name can match a sensitive env filename. */
+function envGlobCanMatch(pattern: string): boolean {
+  // A shell glob does not match a leading dot unless it names one.
+  if (!startsWithExplicitDot(pattern)) return false
+  const parts = envGlobParts(pattern)
+  const seen = new Set<number>()
+  const queue: Array<[number, number]> = [[0, 0]]
+  while (queue.length > 0) {
+    const [index, state] = queue.shift()!
+    const key = index * 8 + state
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (index === parts.length) {
+      if (state === 4 || state === 6) return true
+      continue
+    }
+    const part = parts[index]!
+    if (part.kind === "star") {
+      queue.push([index + 1, state])
+      for (const next of envNextStates(state, { kind: "any" })) queue.push([index, next])
+    } else {
+      for (const next of envNextStates(state, part)) queue.push([index + 1, next])
+    }
+  }
+  return false
+}
+
+const MAX_BRACE_DEPTH = 4
+const MAX_BRACE_ALTERNATIVES = 16
+const MAX_BRACE_RESULTS = 32
+
+/** One `{a,b}` group at `open`, with its top-level alternatives. */
+function braceGroup(value: string, open: number): { close: number; alternatives: string[] } | undefined {
+  let depth = 0
+  let start = open + 1
+  const alternatives: string[] = []
+  for (let index = open; index < value.length; index++) {
+    const char = value[index]!
+    if (char === "\\") {
+      index++
+      continue
+    }
+    if (char === "{") {
+      depth++
+      continue
+    }
+    if (char === "}") {
+      depth--
+      if (depth === 0) {
+        alternatives.push(value.slice(start, index))
+        return { close: index, alternatives }
+      }
+      continue
+    }
+    if (char === "," && depth === 1) {
+      alternatives.push(value.slice(start, index))
+      start = index + 1
+    }
+  }
+  return undefined
+}
+
+/** Bounded comma-brace expansion: `.env{,.local}` names `.env` and `.env.local`. */
+function expandBraces(
+  value: string,
+  depth = 0,
+  out: string[] = [],
+  state: { incomplete: boolean } = { incomplete: false },
+): string[] {
+  if (out.length >= MAX_BRACE_RESULTS) {
+    state.incomplete = true
+    return out
+  }
+  if (depth > MAX_BRACE_DEPTH) {
+    if (value.includes("{")) state.incomplete = true
+    out.push(value)
+    return out
+  }
+  const open = value.indexOf("{")
+  if (open < 0) {
+    out.push(value)
+    return out
+  }
+  const group = braceGroup(value, open)
+  if (!group || group.alternatives.length < 2) {
+    out.push(value)
+    return out
+  }
+  if (group.alternatives.length > MAX_BRACE_ALTERNATIVES) {
+    state.incomplete = true
+    out.push(value)
+    return out
+  }
+  const prefix = value.slice(0, open)
+  const suffix = value.slice(group.close + 1)
+  for (const alternative of group.alternatives) {
+    if (out.length >= MAX_BRACE_RESULTS) {
+      state.incomplete = true
+      break
+    }
+    expandBraces(prefix + alternative + suffix, depth + 1, out, state)
+  }
+  return out
+}
+
+type EnvBraceNode = string | EnvBraceNode[][]
+
+function parseEnvBraceNodes(value: string): EnvBraceNode[] {
+  const nodes: EnvBraceNode[] = []
+  let text = ""
+  for (let index = 0; index < value.length; index++) {
+    if (value[index] === "{") {
+      const group = braceGroup(value, index)
+      if (group && group.alternatives.length >= 2) {
+        if (text) {
+          nodes.push(text)
+          text = ""
+        }
+        nodes.push(group.alternatives.map(parseEnvBraceNodes))
+        index = group.close
+        continue
+      }
+    }
+    text += value[index]
+  }
+  if (text) nodes.push(text)
+  return nodes
+}
+
+const ENV_EXAMPLE = ".env.example"
+const ENV_DIVERGED = ENV_EXAMPLE.length + 1
+
+/** Scan state: env DFA, explicit leading dot, glob use, and equality with `.env.example`. */
+function packEnvState(state: number, leading: 0 | 1 | 2, glob: boolean, example: number): number {
+  return (((state * 3 + leading) * 2 + (glob ? 1 : 0)) * (ENV_EXAMPLE.length + 2)) + example
+}
+
+function unpackEnvState(code: number): { state: number; leading: 0 | 1 | 2; glob: boolean; example: number } {
+  const radix = ENV_EXAMPLE.length + 2
+  const example = code % radix
+  const rest = (code - example) / radix
+  const glob = rest % 2 === 1
+  const inner = (rest - (glob ? 1 : 0)) / 2
+  const leading = (inner % 3) as 0 | 1 | 2
+  return { state: (inner - leading) / 3, leading, glob, example }
+}
+
+function starClosure(state: number): number[] {
+  const out = new Set<number>([state])
+  const queue = [state]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    for (const next of envNextStates(current, { kind: "any" })) {
+      if (!out.has(next)) {
+        out.add(next)
+        queue.push(next)
+      }
+    }
+  }
+  return [...out]
+}
+
+function stepEnvText(text: string, codes: number[]): number[] {
+  let current = new Set(codes)
+  for (let index = 0; index < text.length && current.size > 0; index++) {
+    const char = text[index]!
+    let classBody: string | undefined
+    if (char === "[") {
+      const end = classEnd(text, index)
+      if (end > index + 1) {
+        classBody = text.slice(index + 1, end)
+        index = end
+      }
+    }
+    const next = new Set<number>()
+    for (const code of current) {
+      const { state, leading, glob, example } = unpackEnvState(code)
+      let nextLeading = leading
+      const setLeading = (ok: boolean) => {
+        if (nextLeading === 0) nextLeading = ok ? 1 : 2
+      }
+      let states: number[]
+      let nextGlob = glob
+      let nextExample = example
+      if (char === "*") {
+        nextGlob = true
+        nextExample = ENV_DIVERGED
+        setLeading(false)
+        states = starClosure(state)
+      } else if (char === "?") {
+        nextGlob = true
+        nextExample = ENV_DIVERGED
+        setLeading(false)
+        states = envNextStates(state, { kind: "any" })
+      } else if (classBody !== undefined) {
+        nextGlob = true
+        nextExample = ENV_DIVERGED
+        setLeading(classMatches(classBody, "."))
+        states = envNextStates(state, { kind: "class", body: classBody })
+      } else {
+        setLeading(char === ".")
+        if (nextExample !== ENV_DIVERGED && ENV_EXAMPLE[nextExample] !== char) nextExample = ENV_DIVERGED
+        else if (nextExample !== ENV_DIVERGED) nextExample++
+        const stepped = envStep(state, char)
+        states = stepped >= 0 ? [stepped] : []
+      }
+      for (const nextState of states) next.add(packEnvState(nextState, nextLeading, nextGlob, nextExample))
+    }
+    current = next
+  }
+  return [...current]
+}
+
+/** Exhaustive brace analysis for capped patterns, memoized over the tiny env automaton. */
+function braceCouldMatchEnv(value: string): boolean {
+  const memo = new WeakMap<EnvBraceNode[], Map<string, Set<number>>>()
+  const run = (nodes: EnvBraceNode[], index: number, code: number): Set<number> => {
+    let entries = memo.get(nodes)
+    if (!entries) {
+      entries = new Map()
+      memo.set(nodes, entries)
+    }
+    const key = `${index}:${code}`
+    const cached = entries.get(key)
+    if (cached) return cached
+    const out = new Set<number>()
+    if (index === nodes.length) {
+      out.add(code)
+    } else {
+      const node = nodes[index]!
+      if (typeof node === "string") {
+        for (const stepped of stepEnvText(node, [code])) {
+          for (const result of run(nodes, index + 1, stepped)) out.add(result)
+        }
+      } else {
+        for (const alternative of node) {
+          for (const reached of run(alternative, 0, code)) {
+            for (const result of run(nodes, index + 1, reached)) out.add(result)
+          }
+        }
+      }
+    }
+    entries.set(key, out)
+    return out
+  }
+  const results = run(parseEnvBraceNodes(value), 0, packEnvState(0, 0, false, 0))
+  for (const code of results) {
+    const { state, leading, glob, example } = unpackEnvState(code)
+    if (state !== 4 && state !== 6) continue
+    if (!glob && example === ENV_EXAMPLE.length) continue
+    if (!glob || leading === 1) return true
+  }
+  return false
+}
+
+function isEnvName(name: string): boolean {
+  if (GLOB_META.test(name)) return envGlobCanMatch(name)
+  return ENV_NAME.test(name) && name !== ".env.example"
+}
+
 /** `.env` and its variants; `.env.example` is a template, not a secret. */
 export function isEnvFile(target: string): boolean {
   const name = normalize(target).split("/").pop() ?? ""
-  return /^\.env(\..+)?$/.test(name) && name !== ".env.example"
+  if (!name.includes("{")) return isEnvName(name)
+  const expansion = { incomplete: false }
+  const candidates = expandBraces(name, 0, [], expansion)
+  // A brace alternative that itself names an env file stays a concern even when
+  // the surrounding prefix changes the expansion (`.{.env,.env.local}`), and an
+  // oversized group must not let an env alternative go uninspected.
+  let cursor = 0
+  while (cursor < name.length) {
+    const open = name.indexOf("{", cursor)
+    if (open < 0) break
+    const group = braceGroup(name, open)
+    if (!group) break
+    if (group.alternatives.length >= 2) {
+      candidates.push(...group.alternatives)
+    }
+    cursor = group.close + 1
+  }
+  if (candidates.some(isEnvName)) return true
+  // Caps only bound work: a truncated expansion still fails closed when the
+  // brace pattern can name an env file.
+  return expansion.incomplete && braceCouldMatchEnv(name)
 }
 
 /** Directories and file names that hold credentials; reading them is reviewed, never auto-approved. */
