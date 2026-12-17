@@ -12,6 +12,6 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["src", "vite.config.ts"],
-  "exclude": ["src/tui.tsx"]
+  "include": ["src"],
+  "exclude": ["src/tui.tsx", "src/gui.tsx", "src/gui"]
 }

@@ -36,7 +36,6 @@ cd opencode-permission-mode
 npm install
 npm test
 npm run typecheck
-npm run build
 ```
 
-`dist/` 中的 GUI bundle 是插件运行所需产物，应与源代码一起提交；依赖目录和测试编译输出不提交。
+Desktop 2.6.0+ loads the Psychoscript GUI directly from `gui/plugin.toml`; there is no GUI bundle to build or commit.

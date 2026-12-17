@@ -1,0 +1,12 @@
+{
+  "perm.mode.auto": "自动审批",
+  "perm.mode.full": "完全访问",
+  "perm.mode.label": "权限模式：{{mode}}",
+  "perm.mode.loading": "加载中",
+  "perm.menu.label": "权限模式",
+  "perm.confirm": "启用",
+  "perm.cancel": "取消",
+  "perm.error": "权限模式切换失败",
+  "perm.confirm.full.title": "启用完全访问？",
+  "perm.confirm.full.description": "文件、终端和网络操作将不再逐项询问；仅应在可信项目或隔离容器 / 虚拟机中使用。"
+}

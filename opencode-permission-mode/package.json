@@ -8,20 +8,18 @@
     ".": "./src/index.ts",
     "./rpc": "./src/rpc.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "src",
-    "dist"
+    "gui"
   ],
   "scripts": {
-    "build": "vite build",
-    "dev": "vite build --watch",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.tui.json",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tui.json && tsc -p tsconfig.gui.json",
     "test": "tsc -p tsconfig.test.json && node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@opencode/plugin": "2.4.3",
+    "@opencode/plugin": "2.6.0",
     "unbash": "^6.0.5",
     "zod": "^4.6.7"
   },
@@ -30,9 +28,7 @@
     "@opentui/solid": "0.9.9",
     "@types/node": "^22.0.0",
     "solid-js": "^1.9.0",
-    "typescript": "^5.7.0",
-    "vite": "^7.0.0",
-    "vite-plugin-solid": "^2.11.0"
+    "typescript": "^5.7.0"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.8.0",

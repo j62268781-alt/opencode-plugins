@@ -1,0 +1,7 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "permission-mode"
+name = "Permission Mode"
+version = "0.1.0"
+contract = "1.20"
+description = "Session-scoped permission presets in the session header."
+capabilities = ["server-write"]

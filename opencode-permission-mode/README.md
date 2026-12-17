@@ -363,10 +363,10 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 
 - `src/index.ts` — server part: RPC, default mode, new-session initialization, the `auto` hook that dispatches a classify verdict and a reviewer outcome
 - `src/rpc.ts` — `PermissionModeCapsule` contract
-- `src/gui.tsx` — Desktop plugin entry (`Plugin.define` with i18n and the header slot)
-- `src/gui/menu.tsx` — the Desktop session-header selector
-- `src/gui/style.css` — the selector's stylesheet, imported `?inline` by the entry
 - `src/tui.tsx` — CLI TUI slash command and command-palette selector
+- `gui/plugin.toml` — Desktop GUI manifest (Psychoscript, no build step)
+- `gui/init.js` — Desktop session-header selector using native Menu, Dialog, Toast, and server RPC
+- `gui/locales/` — Desktop UI messages (`en.json`, `zh.json`)
 - `src/log.ts` — the denial sidecar, retry approvals and decision statistics
 - `src/core/` — the deterministic layer, pure and free of `ctx` and I/O:
   - `classify.ts` — the whole deterministic step: `classify()` proves a call safe, catastrophic or a user boundary, and returns `unknown` for everything else
@@ -454,4 +454,4 @@ A `model` reference needs both `provider` and `id`; an incomplete
 reference is ignored rather than guessed at. Run `opencode --print-logs --log-level debug` with
 `debug: true` to see why a call was allowed, asked or denied.
 
-The TUI entry is loaded automatically when the plugin is enabled by the connected server, including a remote server. In the remote CLI, run `/permission-mode` to change the active session's mode. Build the Desktop GUI bundle before loading: `npm run build`. Run `npm test` for the simulated-context permission-hook tests.
+The TUI entry is loaded automatically when the plugin is enabled by the connected server, including a remote server. In the remote CLI, run `/permission-mode` to change the active session's mode. The Desktop GUI is a Psychoscript plugin loaded directly from `gui/plugin.toml`; it needs no build step. Run `npm run typecheck` and `npm test` for checks and simulated-context permission-hook tests.

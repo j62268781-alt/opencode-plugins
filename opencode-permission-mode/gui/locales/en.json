@@ -1,0 +1,12 @@
+{
+  "perm.mode.auto": "Auto approve",
+  "perm.mode.full": "Full access",
+  "perm.mode.label": "Permission mode: {{mode}}",
+  "perm.mode.loading": "Loading",
+  "perm.menu.label": "Permission mode",
+  "perm.confirm": "Enable",
+  "perm.cancel": "Cancel",
+  "perm.error": "Could not change permission mode",
+  "perm.confirm.full.title": "Enable full access?",
+  "perm.confirm.full.description": "Rules will no longer ask before file, shell, or network actions. Only use this in a trusted project or an isolated container/VM."
+}
