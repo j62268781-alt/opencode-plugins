@@ -117,8 +117,17 @@ module.exports = plugin.defineWindow((ctx) => {
   async function openMenu(sessionID) {
     if (busy.has(sessionID)) return;
 
-    await refreshMode(sessionID, true);
-    const current = modes.get(sessionID) || null;
+    const cached = modes.get(sessionID) || null;
+    let current = cached;
+    try {
+      const fresh = await readMode(sessionID);
+      if (fresh) {
+        modes.set(sessionID, fresh);
+        current = fresh;
+      }
+    } catch (err) {
+      Toast.Error(I18n.T("perm.error"), errorMessage(err));
+    }
 
     const picked = await Menu.OpenAsync({
       anchorKey: TRIGGER_KEY,
@@ -130,6 +139,8 @@ module.exports = plugin.defineWindow((ctx) => {
         danger: mode === "full",
       })),
     });
+
+    if (current !== cached) changed.Fire();
 
     if (!picked || !MODES.includes(picked) || picked === current) return;
 
@@ -175,19 +186,22 @@ module.exports = plugin.defineWindow((ctx) => {
         props.compact ? "compact" : "full",
       ].join(":");
 
-      return view.Memo("permission-mode-trigger", version, () =>
-        ui.button({
-          key: TRIGGER_KEY,
-          text: props.compact ? undefined : label(mode),
-          icon: "shield",
-          label: I18n.T("perm.mode.label", { mode: label(mode) }),
-          variant: "ghost",
-          size: "small",
-          disabled: isLoading,
-          onPress: view.Handler(() => {
-            task.spawn(openMenu, sessionID);
+      return view.Memo("permission-mode", version, () =>
+        ui.row({ shrink: true }, [
+          ui.button({
+            key: TRIGGER_KEY,
+            text: props.compact ? undefined : label(mode),
+            icon: "shield",
+            label: I18n.T("perm.mode.label", { mode: label(mode) }),
+            variant: "ghost",
+            size: "small",
+            disabled: isLoading,
+            menuTrigger: true,
+            onPress: view.Handler(() => {
+              task.spawn(openMenu, sessionID);
+            }),
           }),
-        })
+        ])
       );
     },
   });
