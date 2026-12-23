@@ -121,7 +121,10 @@ leaves the counters as they are.
   `cmd` keep the conservative tokenizer because unbash does not parse them; Qwen uses tree-sitter
   for both. A command is only read-only when every parsed command is literal and no redirect
   writes a file; a dynamic word (`$cmd`, `$(...)`) or a non-harmless redirect falls through to the
-  normal gate instead of being proven safe.
+  normal gate instead of being proven safe. In that gate a dynamic command name (`"$BIN" auth`,
+  `$CMD ...`) or an environment-assignment prefix (`PATH=… ls`) is treated as a script and reaches
+  the reviewer, while a dynamic argument still follows the ordinary gates (so `cat $(whoami)` is
+  still a plain shell command).
 - Three PowerShell forms are handled without an AST: a location variable (`$env:TEMP`, `$PWD`,
   `$HOME`, `$USERPROFILE`, `$TEMP`, `$TMP`) counts as a literal path, a here-string (`@' … '@`,
   `@" … "@`) is data, and `(Join-Path $PWD x)` resolves to `x` as a write target. A `$HOME` or
@@ -305,9 +308,10 @@ opencode api post /api/rpc/permission-mode/recent --data '{"input":{"limit":50,"
 opencode api post /api/rpc/permission-mode/stats --data '{"input":{}}'
 ```
 
-`stats.candidates` lists commands that were asked at least once, approved at least once, and never
+`stats.candidates` lists shell commands that were asked at least once, approved at least once, and never
 denied — the shortlist for `autoMode.rules`, written as
-`{ "resource": "<prefix>", "effect": "allow" }`. `npm install` standing there means the installs you
+`{ "resource": "<prefix>", "effect": "allow" }`. `stats.commands` covers shell actions only; non-shell
+gates still appear in `stats.gates` and `stats.outcomes`. `npm install` standing there means the installs you
 approved can skip the reviewer; a command with any `deny` never appears. A candidate becomes an
 `allow` rule, so it covers only a line whose every segment begins with that prefix: split a compound
 line into one candidate per segment, since a prefix that misses a segment does not allow the line.

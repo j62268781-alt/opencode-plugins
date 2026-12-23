@@ -194,8 +194,11 @@ export function statsFor(records: readonly LogRecord[]): DecisionStats {
   const commands = new Map<string, { allow: number; ask: number; deny: number; unavailable: number; approved: number; rejected: number; lastSeen: string }>()
   const bump = (map: Record<string, number>, key: string) => void (map[key] = (map[key] ?? 0) + 1)
 
+  /** `commands` feeds shell rules, so only shell actions take part; other gates still count. */
+  const isShell = (action: string) => action === "shell" || action === "bash"
   for (const record of records) {
     if (record.type === "reply") {
+      if (!isShell(record.action)) continue
       for (const command of record.commands) {
         const prefix = commandPrefix(command)
         const entry = commands.get(prefix) ?? { allow: 0, ask: 0, deny: 0, unavailable: 0, approved: 0, rejected: 0, lastSeen: record.ts }
@@ -208,6 +211,7 @@ export function statsFor(records: readonly LogRecord[]): DecisionStats {
     }
     bump(outcomes, record.outcome)
     bump(gates, record.gate)
+    if (!isShell(record.action)) continue
     for (const command of record.commands) {
       const prefix = commandPrefix(command)
       const entry = commands.get(prefix) ?? { allow: 0, ask: 0, deny: 0, unavailable: 0, approved: 0, rejected: 0, lastSeen: record.ts }

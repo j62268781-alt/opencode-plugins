@@ -115,6 +115,23 @@ function safeExpansionWord(word: Word | undefined): boolean {
   return !text.replace(SAFE_VARIABLE_ALL, "").includes("$")
 }
 
+/** PowerShell automatic variables whose value is an expression result, not a hidden program. */
+const POWERSHELL_AUTO = /^\$(?:_|PSItem|\?|true|false|null)(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/i
+
+/**
+ * A word whose value the shell computes at run time: a variable, substitution,
+ * arithmetic or subexpression. A command argument may still use the known
+ * location variables (`$HOME`, `$PWD`, `$env:TEMP`); a command name may not,
+ * because it selects what runs.
+ */
+export function dynamicWord(word: Word | undefined, allowLocationVariables: boolean): boolean {
+  if (!word || literalWord(word)) return false
+  const text = word.value
+  if (!/[$`]|[()]/.test(text)) return false
+  if (POWERSHELL_AUTO.test(text)) return false
+  return !(allowLocationVariables && safeExpansionWord(word))
+}
+
 function literalPart(part: WordPart): boolean {
   switch (part.type) {
     case "Literal":

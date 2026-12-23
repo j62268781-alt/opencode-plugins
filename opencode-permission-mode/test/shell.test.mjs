@@ -101,6 +101,33 @@ test("PowerShell script blocks are judged statement by statement", () => {
   assert.equal(isReadOnlyCommand("Get-Item @{a=1}"), false)
 })
 
+test("a dynamic command name or environment prefix is treated as a script", () => {
+  const settings = { safeDelete: [], scratch: [], prefixRules: [], readOnlyInlineScripts: true }
+  const approved = { prefixes: [], exact: new Set() }
+  const verdict = (command) => classify({ action: "bash", resources: [command], root: "/proj", settings, approved }).effect
+
+  for (const command of [
+    '"$BIN" auth --help 2>&1',
+    "$BIN auth",
+    "$FOO ls",
+    "BIN=echo; $BIN hi",
+    "PATH=/tmp/evil ls",
+    "GIT_EDITOR=true git rebase --continue",
+    "& $exe",
+    "$x = Remove-Item x",
+    "Get-ChildItem (Get-Location)",
+  ]) {
+    assert.equal(runsUnknownScript(command), true, command)
+    assert.equal(verdict(command), "unknown", command)
+  }
+  // A dynamic argument still follows the ordinary gates; a plain command and a
+  // data-only here-string assignment stay allowed.
+  assert.equal(runsUnknownScript('cat "$FILE"'), false)
+  assert.equal(verdict('cat "$FILE"'), "allow")
+  assert.equal(verdict("cat $(whoami)"), "allow")
+  assert.equal(runsUnknownScript("$x = @'\nnode app.js\n'@"), false)
+})
+
 test("a script block that runs a script is still a script", () => {
   assert.equal(runsUnknownScript("Get-ChildItem | ForEach-Object { node app.js }"), true)
   assert.equal(runsUnknownScript("ForEach-Object { $_.Name }"), false)
@@ -159,6 +186,16 @@ test("an arrow function is not a redirect", () => {
   assert.equal(writesOutsideWorkspace("D:/proj", "echo x 2> ../err.txt"), "../err.txt")
 })
 
+test("a quoted redirect in program text or a sed script is not a write", () => {
+  const sed = "sed -E 's/(=\\s*\"?)[^\" ]{6,}/\\1<REDACTED>/g'"
+  assert.deepEqual(shellWriteTargets(sed), [])
+  assert.equal(writesOutsideWorkspace("/proj", sed), undefined)
+  assert.equal(writesOutsideWorkspace("/proj", "echo 'a > ../outside.txt'"), undefined)
+  assert.equal(writesOutsideWorkspace("/proj", `node -e "console.log('a > ../outside.txt')"`), undefined)
+  // A shell script argument is still a command, so its redirect remains a target.
+  assert.equal(writesOutsideWorkspace("/proj", "sh -c 'echo x > ../outside/x'"), "../outside/x")
+})
+
 test("a printing sed and a wait are read-only, an editing one is not", () => {
   assert.equal(isReadOnlyCommand('sed -n "795,815p" src/a.ts'), true)
   assert.equal(isReadOnlyCommand('sed -n "1,5p" a'), true)
@@ -190,6 +227,10 @@ test("an inline program that only reads is read-only", () => {
   assert.equal(isReadOnlyInlineScript('node -e \'console.log(require("fs").readFileSync("a","utf8"))\''), true)
   assert.equal(isReadOnlyInlineScript("node -p '1+1'"), true)
   assert.equal(isReadOnlyInlineScript("python3 -c 'print(open(\"a\").read())'"), true)
+  assert.equal(isReadOnlyInlineScript("python3 -B -c 'print(open(\"a\").read())'"), true)
+  assert.equal(isReadOnlyInlineScript("PYTHONDONTWRITEBYTECODE=1 python3 -c 'print(open(\"a\").read())'"), true)
+  assert.equal(isReadOnlyInlineScript("python3 -B - <<'EOF'\nprint(1)\nEOF"), true)
+  assert.equal(isReadOnlyInlineScript("PYTHONDONTWRITEBYTECODE=1 python3 - <<'EOF'\nprint(1)\nEOF"), true)
   assert.equal(isReadOnlyInlineScript("python3 - <<'EOF'\nprint(1)\nEOF"), true)
   assert.equal(isReadOnlyInlineScript("node - <<'JS'\nconsole.log(require('fs').readFileSync('a','utf8'))\nJS"), true)
   assert.equal(isReadOnlyInlineScript("node --input-type=module - <<'JS'\nimport fs from 'node:fs'\nconsole.log(fs.readdirSync('.'))\nJS"), true)
@@ -201,6 +242,8 @@ test("an inline program that only reads is read-only", () => {
   assert.equal(isReadOnlyInlineScript("node - <<'JS'\nrequire('fs').writeFileSync('a','x')\nJS"), false)
   assert.equal(isReadOnlyInlineScript("node - <<'JS'\nrequire('child_process').execSync('rm -rf x')\nJS"), false)
   assert.equal(isReadOnlyInlineScript("python3 -c 'import shutil; shutil.rmtree(\"x\")'"), false)
+  assert.equal(isReadOnlyInlineScript("PYTHONDONTWRITEBYTECODE=1 python3 -c 'import os; os.remove(\"x\")'"), false)
+  assert.equal(isReadOnlyInlineScript("python3 -B - <<'EOF'\nopen(p, 'w').write(x)\nEOF"), false)
   // A double-quoted program that expands a variable is not judged here.
   assert.equal(isReadOnlyInlineScript('node -e "$SCRIPT"'), false)
   assert.equal(isReadOnlyInlineScript("ls -la"), false)
@@ -232,6 +275,19 @@ test("segments are the commands of a chain, or nothing when it is ambiguous", ()
   assert.equal(commandSegments("while true; do echo x; done"), undefined)
   assert.equal(commandSegments("! ls | wc"), undefined)
   assert.equal(commandSegments("if ls; then git status; fi"), undefined)
+})
+
+test("a chain of plain commands and read-only inline scripts needs no reviewer", () => {
+  const settings = { safeDelete: [], scratch: [], prefixRules: [], readOnlyInlineScripts: true }
+  const approved = { prefixes: [], exact: new Set() }
+  const verdict = (command) => classify({ action: "bash", resources: [command], root: "/proj", settings, approved })
+
+  assert.deepEqual(verdict("mkdir -p dist && python3 -B -c 'print(open(\"a\").read())'"), { effect: "allow", gate: "segments" })
+  assert.deepEqual(verdict("gh search issues foo | python3 -B -c 'print(1)'"), { effect: "allow", gate: "segments" })
+  // A script, a write, or an unknown segment still judges the whole line.
+  assert.deepEqual(verdict("mkdir -p dist && python3 tools/build.py"), { effect: "unknown" })
+  assert.deepEqual(verdict("mkdir -p dist && python3 -c 'open(p, \"w\").write(x)'"), { effect: "unknown" })
+  assert.deepEqual(verdict("mkdir -p dist && npm run deploy"), { effect: "unknown" })
 })
 
 test("a device write is ordinary, a disk device is not", () => {

@@ -333,6 +333,10 @@ function quotedCode(text: string): string | undefined {
 }
 
 const MAX_INLINE_CODE = 20_000
+/** `PYTHONDONTWRITEBYTECODE=1 python3 ...`: an env assignment that only stops pycache writes. */
+const PYTHON_NO_PYCACHE = String.raw`(?:PYTHONDONTWRITEBYTECODE=[^\s;&|<>()"']+\s+)?`
+/** Python flags that only choose how the same inline program is run. */
+const PYTHON_SAFE_FLAGS = String.raw`(?:-[BEIus]+\s+)*`
 
 function inlineProgramIsReadOnly(source: string): boolean {
   let code: string | undefined
@@ -340,14 +344,14 @@ function inlineProgramIsReadOnly(source: string): boolean {
   if (nodeEval) {
     code = quotedCode(nodeEval[1]!)
   } else {
-    const pythonEval = /^\s*(?:python3?|py)\s+-c\s+([\s\S]+)$/.exec(source)
+    const pythonEval = new RegExp(String.raw`^\s*${PYTHON_NO_PYCACHE}(?:python3?|py)\s+${PYTHON_SAFE_FLAGS}-c\s+([\s\S]+)$`).exec(source)
     if (pythonEval) {
       code = quotedCode(pythonEval[1]!)
     } else {
       // `python3 - <<'EOF' ... EOF`: the body is the program, and it is on the line.
       // The shell tool folds the heredoc onto one line, so the body may start right
       // after the delimiter and end right before the closing word.
-      const heredoc = /^\s*(?:python3?|py)\s+-\s*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*([\s\S]*?)\s*\2\s*$/.exec(source)
+      const heredoc = new RegExp(String.raw`^\s*${PYTHON_NO_PYCACHE}(?:python3?|py)\s+${PYTHON_SAFE_FLAGS}-\s*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*([\s\S]*?)\s*\2\s*$`).exec(source)
       // `node - <<'JS' ... JS` is the same shape: the body is the program.
       const nodeHeredoc =
         /^\s*(?:node|nodejs)\s+(?:--input-type=(?:module|commonjs)\s+)?-\s*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*([\s\S]*?)\s*\2\s*$/.exec(source)

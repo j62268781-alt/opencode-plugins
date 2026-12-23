@@ -1,7 +1,7 @@
 import { forEachChild, parse } from "unbash"
 import type { Command, SyntaxNode } from "unbash"
 import { flagExecution } from "./flags.js"
-import { blockBodies, blockStatements, parsedCommands } from "./tokens.js"
+import { blockBodies, blockStatements, dynamicWord, parsedCommands } from "./tokens.js"
 import { withoutHereStrings } from "./writes.js"
 
 /** Programs that run a file or inline code, so their effect is invisible to static checks. */
@@ -149,6 +149,9 @@ export function selfApprovalTarget(source: string): string | undefined {
 
 export function runsUnknownScript(source: string): boolean {
   const command = withoutHereStrings(source)
+  // A PowerShell assignment whose whole value is a here-string stores data; it
+  // runs nothing. The stripped placeholder keeps the old here-string behaviour.
+  if (command !== source && /^\s*\$[A-Za-z_][A-Za-z0-9_:]*\s*=\s*here-string\s*$/i.test(command)) return false
   // A script block can run a command even when the pipeline around it is plain.
   for (const body of blockBodies(command)) {
     const statements = blockStatements(body)
@@ -164,11 +167,22 @@ export function runsUnknownScript(source: string): boolean {
   if (commands) {
     return commands.some((cmd) => {
       if (/^[.][\\/]/.test((cmd.name?.value ?? "").trim())) return true
+      // A dynamic command name selects what runs, and an assignment prefix
+      // changes the environment the command runs in (`PATH=… ls`). A dynamic
+      // argument stays under the ordinary gates.
+      if (dynamicWord(cmd.name, false)) return true
+      if (cmd.name && cmd.prefix.some((part) => part.type === "Assignment")) return true
       return isUnknownScriptTokens(commandTokens(cmd))
     })
   }
   const trimmed = command.trim().replace(/^["']/, "")
   // ./deploy.sh, .\run.ps1 and other relative executables.
   if (/^[.][\\/]/.test(trimmed)) return true
-  return isUnknownScriptTokens(trimmed.split(/\s+/).filter(Boolean))
+  const tokens = trimmed.split(/\s+/).filter(Boolean)
+  // PowerShell's call operator runs the expression that follows it; a leading
+  // variable and a parenthesised subexpression can be a program or a side effect.
+  if (tokens[0] === "&" || tokens[0] === ".") return true
+  if (tokens[0] && /^[$`]/.test(tokens[0])) return true
+  if (tokens.slice(1).some((token) => /^[(@]/.test(token))) return true
+  return isUnknownScriptTokens(tokens)
 }

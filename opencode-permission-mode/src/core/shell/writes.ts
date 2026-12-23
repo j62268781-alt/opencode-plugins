@@ -503,6 +503,8 @@ function writeTargetsFromCommands(commands: readonly Command[]): string[] {
 
     const root = (cmd.name?.value ?? "").toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")
     const args = cmd.args.flatMap((arg) => (arg.type === "Word" ? [arg.value] : []))
+    // A shell running an inline script writes wherever that script writes.
+    for (const script of shellScriptArgs(root, args)) targets.push(...writeTargets(script))
     // `sort -o file`, `uniq in out`, `base64 -o file` and `git log --output=file`
     // write the file they name, and the command name alone does not say so.
     for (const target of flagWriteTargets(root, args)) addTarget(targets, target)
@@ -550,14 +552,92 @@ function writeTargetsFromCommands(commands: readonly Command[]): string[] {
   return targets
 }
 
+/**
+ * Redirect targets in raw text, ignoring operators inside quoted text. Plain
+ * shell parsing uses the AST; this fallback covers PowerShell/CMD syntax and
+ * script text the tokenizer cannot parse. A quoted `>` in a sed script or an
+ * inline program is data, not a redirect.
+ */
+function redirectTargetsFromText(command: string): string[] {
+  const targets: string[] = []
+  let index = 0
+  while (index < command.length) {
+    const char = command[index]!
+    if (char === "'" || char === '"') {
+      const quote = char
+      index += 1
+      while (index < command.length) {
+        const current = command[index]!
+        if (quote === '"' && current === "\\" && index + 1 < command.length) {
+          index += 2
+          continue
+        }
+        index += 1
+        if (current === quote) break
+      }
+      continue
+    }
+    if (char === "\\" && index + 1 < command.length) {
+      index += 2
+      continue
+    }
+    if (char !== ">" || command[index - 1] === "=") {
+      index += 1
+      continue
+    }
+    index += command[index + 1] === ">" ? 2 : 1
+    while (index < command.length && /\s/.test(command[index]!)) index += 1
+    if (index >= command.length) break
+    const quote = command[index]
+    if (quote === "'" || quote === '"') {
+      index += 1
+      let value = ""
+      while (index < command.length && command[index] !== quote) {
+        if (quote === '"' && command[index] === "\\" && index + 1 < command.length) {
+          value += command[index]! + command[index + 1]!
+          index += 2
+          continue
+        }
+        value += command[index]!
+        index += 1
+      }
+      if (command[index] === quote) index += 1
+      if (value) targets.push(value)
+      continue
+    }
+    const start = index
+    while (index < command.length && !/[\s;|&<>]/.test(command[index]!)) index += 1
+    if (index > start) targets.push(command.slice(start, index))
+  }
+  return targets
+}
+
+/** Shells whose `-c`/`/c`/`-Command` argument is itself a command script. */
+const SHELL_SCRIPT = /^(?:ba|z|da|k|a|fi)?sh$|^(?:csh|tcsh|mksh|elvish|xonsh|cmd|pwsh|powershell)$/i
+
+function shellScriptArgs(root: string, args: readonly string[]): string[] {
+  if (!SHELL_SCRIPT.test(root)) return []
+  if (root === "cmd") {
+    const index = args.findIndex((arg) => /^\/c$/i.test(arg))
+    const script = index >= 0 ? args.slice(index + 1).join(" ") : undefined
+    return script ? [script] : []
+  }
+  if (root === "powershell" || root === "pwsh") {
+    const index = args.findIndex((arg) => /^-(?:c|command)(?::|$)/i.test(arg))
+    const script = index >= 0 ? args.slice(index + 1).join(" ") : undefined
+    return script ? [script] : []
+  }
+  const index = args.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/.test(arg))
+  const script = index >= 0 ? args[index + 1] : undefined
+  return script ? [script] : []
+}
+
 /** Regex fallback for a command unbash cannot parse (PowerShell-only syntax, cmd). */
 function writeTargetsFromText(command: string): string[] {
   const targets: string[] = []
   // Redirect targets can be quoted and may sit anywhere in a line. An arrow
   // (`x => y`) is not a redirect, and neither is the `=` before it.
-  for (const match of command.matchAll(/(?:^|[^&>=])\d?>>?\s*(?:"([^"]*)"|'([^']*)'|([^\s;|&<>]+))/g)) {
-    addTarget(targets, match[1] ?? match[2] ?? match[3])
-  }
+  for (const target of redirectTargetsFromText(command)) addTarget(targets, target)
   // A sed `w`/`W` script names a file even when the shell tokenizer is not used.
   for (const statement of blockStatements(command) ?? [command]) {
     const tokens = words(statement)

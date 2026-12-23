@@ -1854,6 +1854,14 @@ test("a chain is allowed when every command in it is safe on its own", async () 
   assert.equal((await rpc.recent({})).findLast((record) => record.gate === "segments").outcome, "allow")
 })
 
+test("a chain of plain commands and read-only inline scripts stays out of the reviewer", async () => {
+  const { hook, calls, rpc } = await setup("auto", { options: { autoMode: { inlineScripts: "read-only" } } })
+  assert.equal((await outcome(hook, "shell", ["mkdir -p dist && npm test"])).effect, "allow")
+  assert.equal((await outcome(hook, "shell", ["mkdir -p dist && python3 -B -c 'print(1)'"])).effect, "allow")
+  assert.equal(calls.decisions.length, 0)
+  assert.equal((await rpc.recent({})).findLast((record) => record.type === "decision").gate, "segments")
+})
+
 test("a chain with one unknown command is judged as a whole", async () => {
   for (const command of ["npm test && node app.js", "npm test | python3 -c 'print(1)'"]) {
     const { hook, calls, rpc } = await setup("auto", { decisions: ["allow"] })

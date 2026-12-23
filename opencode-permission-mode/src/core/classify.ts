@@ -265,9 +265,13 @@ export function classify(input: ClassifyInput): Verdict {
     ) {
       return { effect: "allow", gate: "plain-shell" }
     }
-    // A line of independent commands is proven segment by segment: a pipeline or
-    // an `&&` list of reads, routine checks and trusted commands needs no review.
+    // A line of independent commands is proven segment by segment: the plain
+    // commands of a chain are as safe here as they are on their own, and the
+    // script segments must still be read-only, routine or trusted. Without the
+    // plain segment, `mkdir out && python3 -c 'print(1)'` goes to the reviewer
+    // while `mkdir out` alone is plain-shell.
     const segmentIsSafe = (segment: string) =>
+      !runsUnknownScript(segment) ||
       isReadOnlyShell(segment, settings) ||
       isRoutineCommand(segment) ||
       isTrustedCommand(segment, approved.prefixes)

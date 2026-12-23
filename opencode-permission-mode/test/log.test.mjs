@@ -143,6 +143,31 @@ test("stats group by command and name the commands that were asked and approved"
   assert.equal(remove?.approved, 0)
 })
 
+test("stats keep non-shell actions in totals but out of command candidates", () => {
+  const edit = decisionEntry({
+    sessionID: SESSION,
+    action: "edit",
+    commands: ["/Users/me/.config/opencode/opencode.jsonc"],
+    outcome: "ask",
+    gate: "edit-inside",
+    mode: "auto",
+    source: "deterministic",
+  })
+  const reply = replyEntry({
+    sessionID: SESSION,
+    reply: "always",
+    commands: ["/Users/me/.config/opencode/opencode.jsonc"],
+    action: "edit",
+    outcome: "allow",
+  })
+  const stats = statsFor([edit, reply])
+
+  assert.equal(stats.total, 1)
+  assert.equal(stats.gates["edit-inside"], 1)
+  assert.deepEqual(stats.commands, [])
+  assert.deepEqual(stats.candidates, [])
+})
+
 test("a prefix is the first two words of the first simple command", () => {
   assert.equal(commandPrefix("npm   install left-pad"), "npm install")
   assert.equal(commandPrefix("FOO=1 node app.js && npm test"), "node app.js")
