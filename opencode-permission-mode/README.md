@@ -1,6 +1,6 @@
 # opencode-permission-mode
 
-Session-scoped permission presets with a Desktop session-header selector and a CLI TUI command.
+Session-scoped permission presets with a Desktop composer-toolbar selector and a CLI TUI command.
 
 ## Modes
 
@@ -369,7 +369,7 @@ These are rule-level presets, not an OS sandbox. Shell commands run with the hos
 - `src/rpc.ts` — `PermissionModeCapsule` contract
 - `src/tui.tsx` — CLI TUI slash command and command-palette selector
 - `gui/plugin.toml` — Desktop GUI manifest (Psychoscript, no build step)
-- `gui/init.js` — Desktop session-header selector using native Menu, Dialog, Toast, and server RPC
+- `gui/init.js` — Desktop composer-toolbar selector using native Menu, Toast, and server RPC
 - `gui/locales/` — Desktop UI messages (`en.json`, `zh.json`)
 - `src/log.ts` — the denial sidecar, retry approvals and decision statistics
 - `src/core/` — the deterministic layer, pure and free of `ctx` and I/O:

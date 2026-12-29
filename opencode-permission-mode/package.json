@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Session-scoped permission presets with a selector in the session header, plus an auto review hook.",
+  "description": "Session-scoped permission presets with a selector in the composer toolbar, plus an auto review hook.",
   "exports": {
     ".": "./src/index.ts",
     "./rpc": "./src/rpc.ts",
@@ -19,7 +19,7 @@
     "test": "tsc -p tsconfig.test.json && node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@opencode/plugin": "2.6.0",
+    "@opencode/plugin": "^2.6.7",
     "unbash": "^6.0.5",
     "zod": "^4.6.7"
   },
